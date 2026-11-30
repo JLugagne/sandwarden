@@ -112,6 +112,13 @@ The scripts verify the release checksum and install to `~/.local/bin/sandwarden`
 (`SANDWARDEN_INSTALL_DIR` overrides the location). Pin a version with `SANDWARDEN_VERSION=v0.1.0`,
 or pass a channel directly: `... | bash -s unstable`.
 
+Once installed, `sandwarden upgrade` replaces the binary in place with the newest stable release
+(`sandwarden upgrade unstable` follows the rolling pre-release, and `sandwarden upgrade v0.1.0`
+pins a tag). The download is verified against the release `checksums.txt` before anything is
+replaced. `sandwarden upgrade --check` reports the target version without downloading, and
+`--force` reinstalls the current version. On macOS the whole `sandwarden.app` bundle is replaced,
+so restart the desktop app afterwards.
+
 Stable releases are cut from `v*` tags. The Settings page checks the latest stable release and reports
 when an update is available, with the install command to run.
 

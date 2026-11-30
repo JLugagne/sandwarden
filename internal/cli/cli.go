@@ -57,6 +57,7 @@ func New(opts *Options, runGUI func(*Options) error) *cobra.Command {
 		exportCmd(opts),
 		kitCmd(opts),
 		setupCmd(opts),
+		upgradeCmd(opts),
 	)
 	return root
 }
