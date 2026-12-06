@@ -237,6 +237,7 @@ export interface CreateSandboxRequest {
   publish?: string[];
   env?: string[];
   deny_network?: string[];
+  network_policy?: string;
   clone?: boolean;
   attach_caches?: boolean;
   job_id?: string;

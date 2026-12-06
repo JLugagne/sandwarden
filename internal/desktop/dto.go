@@ -8,29 +8,30 @@ import (
 
 // CreateSandboxRequest mirrors the create form payload.
 type CreateSandboxRequest struct {
-	Agent        string            `json:"agent"`
-	Workspaces   []WorkspaceSpec   `json:"workspaces"`
-	Name         string            `json:"name"`
-	CPUs         int               `json:"cpus"`
-	Memory       string            `json:"memory"`
-	Profile      string            `json:"profile"`
-	Template     string            `json:"template"`
-	Kits         []string          `json:"kits"`
-	Profiles     []string          `json:"profiles"`
-	Caches       []string          `json:"caches"`
-	Skills       []SkillRefRequest `json:"skills"`
-	RunArgs      string            `json:"run_args"`
-	Mounts       []MountRequest    `json:"mounts"`
-	Publish      []string          `json:"publish"`
-	Env          []string          `json:"env"`
-	EnvFiles     []string          `json:"env_files"`
-	SkillsMode   string            `json:"skills_mode"`
-	StaticMCP    []string          `json:"static_mcp"`
-	KitArgs      []string          `json:"kit_args"`
-	DenyNetwork  []string          `json:"deny_network"`
-	Clone        bool              `json:"clone"`
-	AttachCaches bool              `json:"attach_caches"`
-	JobID        string            `json:"job_id"`
+	Agent         string            `json:"agent"`
+	Workspaces    []WorkspaceSpec   `json:"workspaces"`
+	Name          string            `json:"name"`
+	CPUs          int               `json:"cpus"`
+	Memory        string            `json:"memory"`
+	Profile       string            `json:"profile"`
+	Template      string            `json:"template"`
+	Kits          []string          `json:"kits"`
+	Profiles      []string          `json:"profiles"`
+	Caches        []string          `json:"caches"`
+	Skills        []SkillRefRequest `json:"skills"`
+	RunArgs       string            `json:"run_args"`
+	Mounts        []MountRequest    `json:"mounts"`
+	Publish       []string          `json:"publish"`
+	Env           []string          `json:"env"`
+	EnvFiles      []string          `json:"env_files"`
+	SkillsMode    string            `json:"skills_mode"`
+	StaticMCP     []string          `json:"static_mcp"`
+	KitArgs       []string          `json:"kit_args"`
+	DenyNetwork   []string          `json:"deny_network"`
+	NetworkPolicy string            `json:"network_policy"`
+	Clone         bool              `json:"clone"`
+	AttachCaches  bool              `json:"attach_caches"`
+	JobID         string            `json:"job_id"`
 }
 
 // WorkspaceSpec is one workspace entry of the create form.

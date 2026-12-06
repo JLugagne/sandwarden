@@ -16,11 +16,12 @@ func TestCreateOptionsFromConfigRoundTripsNewFields(t *testing.T) {
 	spec := fleet.NewMixin("")
 	spec.Requires = &fleet.SpecRequires{Agent: "claude"}
 	create := &fleet.SandboxCreate{
-		KitArgs:      []string{"repo=acme/app", "mcp.strict=true"},
-		KitArgsFiles: []string{"~/kit-args.txt"},
-		EnvFiles:     []string{"~/secrets.env"},
-		Skills:       "readwrite",
-		StaticMCP:    []string{"notion", "none"},
+		KitArgs:       []string{"repo=acme/app", "mcp.strict=true"},
+		KitArgsFiles:  []string{"~/kit-args.txt"},
+		EnvFiles:      []string{"~/secrets.env"},
+		Skills:        "readwrite",
+		StaticMCP:     []string{"notion", "none"},
+		NetworkPolicy: "closed",
 	}
 	s, err := a.Fleet.CreateSandbox("box", spec, fleet.SandboxApp{Sandbox: "box", Create: create})
 	if err != nil {
@@ -37,6 +38,9 @@ func TestCreateOptionsFromConfigRoundTripsNewFields(t *testing.T) {
 	if opts.Skills != "readwrite" {
 		t.Fatalf("Skills = %q, want readwrite", opts.Skills)
 	}
+	if opts.NetworkPolicy != sbx.NetworkPolicyClosed {
+		t.Fatalf("NetworkPolicy = %q, want closed", opts.NetworkPolicy)
+	}
 	wantKitArgsFile := home + "/kit-args.txt"
 	if !slices.Equal(opts.KitArgsFiles, []string{wantKitArgsFile}) {
 		t.Fatalf("KitArgsFiles = %v, want [%s]", opts.KitArgsFiles, wantKitArgsFile)
@@ -50,13 +54,14 @@ func TestCreateOptionsFromConfigRoundTripsNewFields(t *testing.T) {
 func TestRecordCreatedSandboxPersistsNewCreateFields(t *testing.T) {
 	a := newExportApp(t)
 	req := CreateRequest{Opts: sbx.CreateOptions{
-		Agent:        "claude",
-		Name:         "box",
-		KitArgs:      []string{"repo=acme/app"},
-		KitArgsFiles: []string{"/tmp/kit-args"},
-		EnvFiles:     []string{"/tmp/secrets.env"},
-		Skills:       "readonly",
-		StaticMCP:    []string{"notion,atlassian"},
+		Agent:         "claude",
+		Name:          "box",
+		KitArgs:       []string{"repo=acme/app"},
+		KitArgsFiles:  []string{"/tmp/kit-args"},
+		EnvFiles:      []string{"/tmp/secrets.env"},
+		Skills:        "readonly",
+		StaticMCP:     []string{"notion,atlassian"},
+		NetworkPolicy: sbx.NetworkPolicy("allow-all"),
 	}}
 	s, err := a.recordCreatedSandbox("box", req)
 	if err != nil {
@@ -80,6 +85,9 @@ func TestRecordCreatedSandboxPersistsNewCreateFields(t *testing.T) {
 	}
 	if !slices.Equal(c.StaticMCP, req.Opts.StaticMCP) {
 		t.Fatalf("StaticMCP = %v, want %v", c.StaticMCP, req.Opts.StaticMCP)
+	}
+	if c.NetworkPolicy != "open" {
+		t.Fatalf("NetworkPolicy = %q, want the canonical open", c.NetworkPolicy)
 	}
 
 	fresh, err := fleet.Open(a.Fleet.Dir())

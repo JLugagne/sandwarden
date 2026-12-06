@@ -3,10 +3,75 @@ package sbx
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
 )
+
+// NetworkPolicy is the create-time egress posture applied to one sandbox. It
+// mirrors the sbx presets: Open allows every host, Balanced keeps the daemon's
+// preset plus the agent kit rules, and Closed denies every host.
+type NetworkPolicy string
+
+const (
+	NetworkPolicyOpen     NetworkPolicy = "open"
+	NetworkPolicyBalanced NetworkPolicy = "balanced"
+	NetworkPolicyClosed   NetworkPolicy = "closed"
+)
+
+// ParseNetworkPolicy normalizes a user-supplied preset name. An empty value
+// means no sandbox-scoped override.
+func ParseNetworkPolicy(raw string) (NetworkPolicy, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "default", "inherit":
+		return "", nil
+	case "open", "allow-all", "allow_all", "allowall":
+		return NetworkPolicyOpen, nil
+	case "balanced", "balance":
+		return NetworkPolicyBalanced, nil
+	case "closed", "close", "deny-all", "deny_all", "denyall", "locked-down", "locked_down", "locked", "lockdown":
+		return NetworkPolicyClosed, nil
+	default:
+		return "", fmt.Errorf("invalid network policy %q (must be open, balanced or closed)", raw)
+	}
+}
+
+// ApplyNetworkPolicy applies a sandbox-scoped override for the chosen preset.
+// Balanced adds no rule: the sandbox keeps the daemon's global preset and the
+// allow rules its agent kit declares.
+func (c *Client) ApplyNetworkPolicy(ctx context.Context, sandbox string, policy NetworkPolicy) ([]PolicyActionResult, error) {
+	normalized, err := ParseNetworkPolicy(string(policy))
+	if err != nil {
+		return nil, err
+	}
+	if normalized == "" || normalized == NetworkPolicyBalanced {
+		return nil, nil
+	}
+	sandbox = strings.TrimSpace(sandbox)
+	if sandbox == "" {
+		return nil, errors.New("sandbox name is required")
+	}
+	action := PolicyAction{SandboxID: sandbox}
+	switch normalized {
+	case NetworkPolicyOpen:
+		action.Action = "allow"
+		action.Resources = []string{"**"}
+	case NetworkPolicyClosed:
+		action.Action = "deny"
+		action.Resources = []string{"**"}
+	}
+	results, err := c.ModifyPolicy(ctx, action)
+	if err != nil {
+		return nil, err
+	}
+	for _, result := range results {
+		if result.Failed() {
+			return nil, errors.New(result.Error)
+		}
+	}
+	return results, nil
+}
 
 // PolicyAction is one mutation in a POST /policy/network/rules request.
 //

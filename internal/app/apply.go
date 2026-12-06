@@ -198,6 +198,10 @@ func (a *App) upsertSandboxConfig(name string, spec fleet.Spec, app fleet.Sandbo
 func (a *App) recordCreatedSandbox(name string, req CreateRequest) (*fleet.Sandbox, error) {
 	spec := fleet.NewMixin("")
 	spec.DisplayName = name
+	networkPolicy, err := sbx.ParseNetworkPolicy(string(req.Opts.NetworkPolicy))
+	if err != nil {
+		return nil, err
+	}
 	if agent := strings.TrimSpace(req.Opts.Agent); agent != "" {
 		spec.Requires = &fleet.SpecRequires{Agent: agent}
 	}
@@ -235,6 +239,7 @@ func (a *App) recordCreatedSandbox(name string, req CreateRequest) (*fleet.Sandb
 			EnvFiles:      cleanStrings(req.Opts.EnvFiles),
 			Skills:        strings.TrimSpace(req.Opts.Skills),
 			StaticMCP:     cleanStrings(req.Opts.StaticMCP),
+			NetworkPolicy: string(networkPolicy),
 		},
 		Profiles: cleanStrings(req.Profiles),
 		Caches:   cleanStrings(req.Caches),
@@ -273,6 +278,7 @@ func (a *App) CreateOptionsFromConfig(s *fleet.Sandbox) sbx.CreateOptions {
 		opts.EnvFiles = expandHostPaths(c.EnvFiles)
 		opts.Skills = c.Skills
 		opts.StaticMCP = append([]string(nil), c.StaticMCP...)
+		opts.NetworkPolicy = sbx.NetworkPolicy(c.NetworkPolicy)
 	}
 	for key, value := range s.Spec.Env() {
 		if value == "" {
@@ -309,6 +315,9 @@ func (a *App) RecreateSandbox(ctx context.Context, name string, w io.Writer) err
 	fmt.Fprintf(w, "creating sandbox %s from %s\n", name, s.Dir)
 	if err := a.Sbx.CreateSandbox(ctx, opts, w); err != nil {
 		return err
+	}
+	if err := a.applyNetworkPolicy(ctx, name, opts.NetworkPolicy); err != nil {
+		return fmt.Errorf("apply network policy: %w", err)
 	}
 	a.Notify(TopicSandboxes)
 	report, err := a.Apply(ctx, name)
@@ -477,12 +486,39 @@ func (a *App) CreateSandbox(ctx context.Context, req CreateRequest, w io.Writer)
 		return nil
 	}
 	fmt.Fprintf(w, "config: saved %s\n", a.sandboxConfigPath(name))
+	if policy, err := sbx.ParseNetworkPolicy(string(req.Opts.NetworkPolicy)); err == nil && policy != "" {
+		if err := a.applyNetworkPolicy(ctx, name, policy); err != nil {
+			fmt.Fprintf(w, "network policy: %v\n", err)
+			return nil
+		}
+		fmt.Fprintf(w, "network policy: %s\n", policy)
+	}
 	report, err := a.Apply(ctx, name)
 	if err != nil {
 		fmt.Fprintf(w, "apply: %v\n", err)
 		return nil
 	}
 	report.Print(w)
+	return nil
+}
+
+// applyNetworkPolicy applies the sandbox-scoped preset override chosen at
+// create time. Balanced adds no wildcard rule, so the sandbox keeps the daemon
+// preset and its kit-declared egress.
+func (a *App) applyNetworkPolicy(ctx context.Context, name string, policy sbx.NetworkPolicy) error {
+	normalized, err := sbx.ParseNetworkPolicy(string(policy))
+	if err != nil {
+		return err
+	}
+	if normalized == "" {
+		return nil
+	}
+	if _, err := a.Sbx.ApplyNetworkPolicy(ctx, name, normalized); err != nil {
+		return err
+	}
+	a.Notify(TopicTraffic)
+	a.Notify(TopicPolicyRules)
+	a.Notify(TopicSandbox(name))
 	return nil
 }
 

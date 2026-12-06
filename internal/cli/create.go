@@ -11,28 +11,29 @@ import (
 
 func createCmd(opts *Options) *cobra.Command {
 	var (
-		agent       string
-		name        string
-		cpus        int
-		memory      string
-		daemonProf  string
-		template    string
-		clone       bool
-		attach      bool
-		runArgs     string
-		workspaces  []string
-		kits        []string
-		kitArgs     []string
-		kitArgFiles []string
-		publish     []string
-		envs        []string
-		envFiles    []string
-		skillsMode  string
-		staticMCP   []string
-		deny        []string
-		profiles    []string
-		caches      []string
-		skills      []string
+		agent         string
+		name          string
+		cpus          int
+		memory        string
+		daemonProf    string
+		template      string
+		clone         bool
+		attach        bool
+		runArgs       string
+		workspaces    []string
+		kits          []string
+		kitArgs       []string
+		kitArgFiles   []string
+		publish       []string
+		envs          []string
+		envFiles      []string
+		skillsMode    string
+		staticMCP     []string
+		deny          []string
+		networkPolicy string
+		profiles      []string
+		caches        []string
+		skills        []string
 	)
 	cmd := &cobra.Command{
 		Use:   "create",
@@ -56,23 +57,24 @@ func createCmd(opts *Options) *cobra.Command {
 			defer closeApp()
 			create := app.CreateRequest{
 				Opts: sbx.CreateOptions{
-					Agent:        strings.TrimSpace(agent),
-					Name:         strings.TrimSpace(name),
-					CPUs:         cpus,
-					Memory:       strings.TrimSpace(memory),
-					Profile:      strings.TrimSpace(daemonProf),
-					Template:     strings.TrimSpace(template),
-					Kits:         kits,
-					KitArgs:      kitArgs,
-					KitArgsFiles: kitArgFiles,
-					Publish:      publish,
-					Env:          envs,
-					EnvFiles:     envFiles,
-					Skills:       strings.TrimSpace(skillsMode),
-					StaticMCP:    staticMCP,
-					DenyNetwork:  deny,
-					Clone:        clone,
-					Workspaces:   workspaces,
+					Agent:         strings.TrimSpace(agent),
+					Name:          strings.TrimSpace(name),
+					CPUs:          cpus,
+					Memory:        strings.TrimSpace(memory),
+					Profile:       strings.TrimSpace(daemonProf),
+					Template:      strings.TrimSpace(template),
+					Kits:          kits,
+					KitArgs:       kitArgs,
+					KitArgsFiles:  kitArgFiles,
+					Publish:       publish,
+					Env:           envs,
+					EnvFiles:      envFiles,
+					Skills:        strings.TrimSpace(skillsMode),
+					StaticMCP:     staticMCP,
+					DenyNetwork:   deny,
+					NetworkPolicy: sbx.NetworkPolicy(strings.TrimSpace(networkPolicy)),
+					Clone:         clone,
+					Workspaces:    workspaces,
 				},
 				Profiles:     profiles,
 				Caches:       caches,
@@ -108,6 +110,7 @@ func createCmd(opts *Options) *cobra.Command {
 	cmd.Flags().StringVar(&skillsMode, "skills", "", "shared skills store mode: off, readonly or readwrite (empty = sbx default)")
 	cmd.Flags().StringArrayVar(&staticMCP, "static-mcp", nil, "fixed MCP server set chosen at creation, comma-separated (repeatable; `none` allowed)")
 	cmd.Flags().StringArrayVar(&deny, "deny-network", nil, "network deny pattern (repeatable)")
+	cmd.Flags().StringVar(&networkPolicy, "network-policy", "", "sandbox egress policy: open, balanced or closed (empty = inherit the sbx preset)")
 	cmd.Flags().StringArrayVar(&profiles, "profile", nil, "sandwarden profile slug (repeatable)")
 	cmd.Flags().StringArrayVar(&caches, "cache", nil, "cache slug (repeatable)")
 	cmd.Flags().StringArrayVar(&skills, "skill", nil, "skill to attach as store:kind:name (repeatable)")

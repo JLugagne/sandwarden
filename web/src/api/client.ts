@@ -149,6 +149,7 @@ export const api = {
       skills_mode: body.skills_mode ?? "",
       static_mcp: asArray(body.static_mcp),
       deny_network: asArray(body.deny_network),
+      network_policy: body.network_policy ?? "",
       clone: body.clone ?? false,
       attach_caches: body.attach_caches ?? false,
       job_id: body.job_id ?? "",

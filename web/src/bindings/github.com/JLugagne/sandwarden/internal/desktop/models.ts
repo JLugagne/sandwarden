@@ -48,6 +48,7 @@ export interface CreateSandboxRequest {
     "static_mcp": string[] | null;
     "kit_args": string[] | null;
     "deny_network": string[] | null;
+    "network_policy": string;
     "clone": boolean;
     "attach_caches": boolean;
     "job_id": string;

@@ -27,21 +27,22 @@ func (d *Desktop) CreateSandbox(req CreateSandboxRequest) (string, error) {
 		envFiles[i] = fleet.ExpandHome(envFiles[i])
 	}
 	opts := sbx.CreateOptions{
-		Agent:       strings.TrimSpace(req.Agent),
-		Name:        strings.TrimSpace(req.Name),
-		CPUs:        req.CPUs,
-		Memory:      strings.TrimSpace(req.Memory),
-		Profile:     strings.TrimSpace(req.Profile),
-		Template:    strings.TrimSpace(req.Template),
-		Kits:        cleanStrings(req.Kits),
-		KitArgs:     cleanStrings(req.KitArgs),
-		Publish:     cleanStrings(req.Publish),
-		Env:         cleanStrings(req.Env),
-		EnvFiles:    envFiles,
-		Skills:      strings.TrimSpace(req.SkillsMode),
-		StaticMCP:   cleanStrings(req.StaticMCP),
-		DenyNetwork: cleanStrings(req.DenyNetwork),
-		Clone:       req.Clone,
+		Agent:         strings.TrimSpace(req.Agent),
+		Name:          strings.TrimSpace(req.Name),
+		CPUs:          req.CPUs,
+		Memory:        strings.TrimSpace(req.Memory),
+		Profile:       strings.TrimSpace(req.Profile),
+		Template:      strings.TrimSpace(req.Template),
+		Kits:          cleanStrings(req.Kits),
+		KitArgs:       cleanStrings(req.KitArgs),
+		Publish:       cleanStrings(req.Publish),
+		Env:           cleanStrings(req.Env),
+		EnvFiles:      envFiles,
+		Skills:        strings.TrimSpace(req.SkillsMode),
+		StaticMCP:     cleanStrings(req.StaticMCP),
+		DenyNetwork:   cleanStrings(req.DenyNetwork),
+		NetworkPolicy: sbx.NetworkPolicy(strings.TrimSpace(req.NetworkPolicy)),
+		Clone:         req.Clone,
 	}
 	for _, workspace := range req.Workspaces {
 		path := fleet.ExpandHome(workspace.Path)

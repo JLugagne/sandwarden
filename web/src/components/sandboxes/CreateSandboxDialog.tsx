@@ -64,6 +64,13 @@ const SKILLS_MODES = [
   { value: "readwrite", label: "readwrite" },
 ];
 
+const NETWORK_POLICIES = [
+  { value: "", label: "sbx default" },
+  { value: "balanced", label: "Balanced" },
+  { value: "open", label: "Open" },
+  { value: "closed", label: "Closed" },
+];
+
 function templateReference(template: Template): string {
   if (!template.repository || !template.tag) return template.id;
   return `${template.repository}:${template.tag}`;
@@ -164,6 +171,7 @@ export function CreateSandboxDialog({
   const [publish, setPublish] = useState("");
   const [env, setEnv] = useState("");
   const [denyNetwork, setDenyNetwork] = useState("");
+  const [networkPolicy, setNetworkPolicy] = useState("");
   const [clone, setClone] = useState(false);
   const [attachCaches, setAttachCaches] = useState(true);
   const [kitArgs, setKitArgs] = useState<KitArgRow[]>([]);
@@ -309,6 +317,7 @@ export function CreateSandboxDialog({
     setPublish("");
     setEnv("");
     setDenyNetwork("");
+    setNetworkPolicy("");
     setClone(false);
     setAttachCaches(true);
     setKitArgs([]);
@@ -378,6 +387,7 @@ export function CreateSandboxDialog({
       publish: splitList(publish),
       env: splitList(env),
       deny_network: splitList(denyNetwork),
+      network_policy: networkPolicy || undefined,
       clone,
       attach_caches: attachCaches,
       job_id: id,
@@ -634,6 +644,23 @@ export function CreateSandboxDialog({
 
         {tab === "network" ? (
           <div className="grid gap-4 sm:grid-cols-2">
+            <Field
+              label="Network policy"
+              htmlFor="cs-network-policy"
+              hint="Open allows every host; Balanced keeps the sbx preset and kit rules; Closed denies all egress. Empty inherits the daemon preset."
+            >
+              <Select
+                id="cs-network-policy"
+                value={networkPolicy}
+                onChange={(event) => setNetworkPolicy(event.target.value)}
+              >
+                {NETWORK_POLICIES.map((policy) => (
+                  <option key={policy.value} value={policy.value}>
+                    {policy.label}
+                  </option>
+                ))}
+              </Select>
+            </Field>
             <Field label="Published ports" htmlFor="cs-publish" hint="One per line, e.g. 8080:80 or 127.0.0.1:3000:3000/tcp.">
               <TextArea
                 id="cs-publish"

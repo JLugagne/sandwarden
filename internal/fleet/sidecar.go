@@ -32,6 +32,7 @@ type SandboxCreate struct {
 	EnvFiles      []string `yaml:"envFiles,omitempty" json:"env_files"`
 	Skills        string   `yaml:"skills,omitempty" json:"skills_mode"`
 	StaticMCP     []string `yaml:"staticMcp,omitempty" json:"static_mcp"`
+	NetworkPolicy string   `yaml:"networkPolicy,omitempty" json:"network_policy"`
 	// Incomplete marks a sandbox imported without all create parameters.
 	Incomplete bool `yaml:"incomplete,omitempty" json:"incomplete"`
 }

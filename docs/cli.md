@@ -202,6 +202,7 @@ replays it. The newer `sbx create` options are:
 | `--env-file PATH` (repeatable) | `envFiles` | Read environment variables from a file, keeping secrets out of `spec.yaml`. `--env` wins. |
 | `--skills off\|readonly\|readwrite` | `skills` | Shared skills store mount mode. Empty uses sbx's default. |
 | `--static-mcp LIST` (repeatable) | `staticMcp` | Fixed MCP server set chosen at creation. Comma-separated values and repeated flags accumulate; `none` is allowed. |
+| `--network-policy open\|balanced\|closed` | `networkPolicy` | Per-sandbox egress posture. `open` adds a sandbox-scoped allow `**`, `closed` adds a sandbox-scoped deny `**`, and `balanced` keeps the daemon preset plus the agent kit rules. Empty inherits the daemon preset. |
 
 A workspace may be given as `PATH[:TARGET][:ro]`; `TARGET` is the in-container mount path.
 

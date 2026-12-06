@@ -527,6 +527,9 @@ func sbxenvCreateReport(c *fleet.SandboxCreate, report *[]string) {
 	if len(c.KitArgsFiles) > 0 {
 		sbxenvUnsupported(report, "create.kitArgsFiles", strings.Join(cleanStrings(c.KitArgsFiles), ", "))
 	}
+	if c.NetworkPolicy != "" {
+		sbxenvUnsupported(report, "create.networkPolicy", c.NetworkPolicy)
+	}
 	if c.Incomplete {
 		*report = append(*report, "create is marked incomplete; the export may be missing create parameters")
 	}

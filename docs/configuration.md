@@ -208,6 +208,7 @@ flags:
 | `envFiles` | list of host paths | empty | `--env-file` (keeps secrets out of `spec.yaml`; `-e`/`environment.variables` wins) |
 | `skills` | string: `off`, `readonly` or `readwrite` | empty (not passed) | `--skills` (shared skills store mount mode; empty uses sbx's default) |
 | `staticMcp` | list of strings | empty | `--static-mcp` (fixed MCP server set chosen at creation; comma-separated values and repeated flags both work, `none` is allowed) |
+| `networkPolicy` | string: `open`, `balanced` or `closed` | empty (inherit) | No `sbx create` flag: `open` adds a sandbox-scoped allow `**`, `closed` a sandbox-scoped deny `**`, and `balanced` leaves the daemon preset and kit rules in charge. |
 | `incomplete` | bool | `false` | Marker, not a flag. See [incomplete: true](#incomplete-true). |
 
 `create` may be absent; `recreate` then replays only what the spec provides (`requires.agent`,
@@ -390,8 +391,8 @@ for the named ones). Only what the daemon exposes is recovered:
 - `template` (from the image), only when there was no agent to record.
 
 Not recoverable from daemon state, and therefore absent from the new sidecar: CPUs, memory,
-environment variables, published ports, the sandboxd governance profile, the clone flag, and
-network deny patterns.
+environment variables, published ports, the sandboxd governance profile, the clone flag, the
+network policy, and network deny patterns.
 
 The marker is surfaced wherever the sandbox is shown:
 
@@ -423,6 +424,7 @@ Sandwarden compiles what it understands and applies it directly:
 | `spec.requires.agent` | Agent argument of `sbx create`. |
 | `spec.environment.variables` | `-e KEY=VALUE` at create. |
 | `spec.permissions.network.deny` | `--deny-network` at create. |
+| `create.networkPolicy` | Sandbox-scoped daemon rule after create: allow `**` for `open`, deny `**` for `closed`, nothing for `balanced`. |
 | `create.*` | `sbx create` flags (see [create](#create-the-recorded-create-parameters)). |
 | Profile and direct `mounts` | Bind mounts on the running sandbox. |
 | Caches (profile + direct, minus opt-outs, enabled only) | Bind mounts on the running sandbox. |

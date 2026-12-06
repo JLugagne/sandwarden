@@ -27,23 +27,24 @@ func BinaryPath() string {
 // long image pull; the CLI owns naming, progress and lazy pulls, so creation is
 // delegated to it.
 type CreateOptions struct {
-	Agent        string
-	Workspaces   []string
-	Name         string
-	CPUs         int
-	Memory       string
-	Profile      string
-	Template     string
-	Kits         []string
-	KitArgs      []string
-	KitArgsFiles []string
-	Publish      []string
-	Env          []string
-	EnvFiles     []string
-	Skills       string
-	StaticMCP    []string
-	DenyNetwork  []string
-	Clone        bool
+	Agent         string
+	Workspaces    []string
+	Name          string
+	CPUs          int
+	Memory        string
+	Profile       string
+	Template      string
+	Kits          []string
+	KitArgs       []string
+	KitArgsFiles  []string
+	Publish       []string
+	Env           []string
+	EnvFiles      []string
+	Skills        string
+	StaticMCP     []string
+	DenyNetwork   []string
+	NetworkPolicy NetworkPolicy
+	Clone         bool
 }
 
 // createSkillsModes are the values `sbx create --skills` accepts.
@@ -55,6 +56,9 @@ var createSkillsModes = map[string]bool{
 func (o CreateOptions) Args() ([]string, error) {
 	if strings.TrimSpace(o.Agent) == "" {
 		return nil, errors.New("agent is required")
+	}
+	if _, err := ParseNetworkPolicy(string(o.NetworkPolicy)); err != nil {
+		return nil, err
 	}
 	args := []string{"create", o.Agent}
 	args = append(args, o.Workspaces...)

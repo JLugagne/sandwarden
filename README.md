@@ -14,7 +14,8 @@ backend over in-process bindings and events. The app is never served to a browse
 
 - **Sandboxes** — create (agent, workspaces with optional in-container targets, CPUs/memory, published
   ports, environment and env files, kit arguments, skills mode, static MCP set, `--deny-network`,
-  clone), list, inspect, start/stop, delete, run an interactive terminal, and manage bind mounts.
+  a per-sandbox `--network-policy open|balanced|closed`, clone), list, inspect, start/stop, delete,
+  run an interactive terminal, and manage bind mounts.
 - **Profiles** — named allow/deny bundles compiled into sandbox-scoped `sandboxd` policy rules. A profile
   can be the *default* for new sandboxes and *global* to every sandbox. A profile is a whitelist **plus**
   a selection of skills and commands.

@@ -90,6 +90,7 @@ describe("new sandbox dialog", () => {
     expect(screen.getByLabelText(/^Memory/)).toBeDefined();
 
     fireEvent.click(screen.getByRole("tab", { name: /Network/ }));
+    expect(screen.getByLabelText(/^Network policy/)).toBeDefined();
     expect(screen.getByLabelText(/^Published ports/)).toBeDefined();
     expect(screen.getByLabelText(/^Denied network/)).toBeDefined();
 
@@ -165,6 +166,7 @@ describe("new sandbox dialog", () => {
     fireEvent.change(screen.getByLabelText(/^CPUs/), { target: { value: "4" } });
 
     fireEvent.click(screen.getByRole("tab", { name: /Network/ }));
+    fireEvent.change(screen.getByLabelText(/^Network policy/), { target: { value: "closed" } });
     fireEvent.change(screen.getByLabelText(/^Published ports/), { target: { value: "8080:80" } });
 
     fireEvent.click(screen.getByRole("tab", { name: /Options/ }));
@@ -181,6 +183,7 @@ describe("new sandbox dialog", () => {
           cpus: 4,
           publish: ["8080:80"],
           env: ["NODE_ENV=development"],
+          network_policy: "closed",
           attach_caches: true,
         }),
       );
