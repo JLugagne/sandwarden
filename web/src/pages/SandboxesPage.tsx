@@ -13,7 +13,13 @@ export function SandboxesPage() {
   const [creating, setCreating] = useState(false);
   const [importing, setImporting] = useState(false);
   const sandboxes = useQuery({ queryKey: queryKeys.sandboxes, queryFn: api.listSandboxes });
-  const health = useQuery({ queryKey: queryKeys.health, queryFn: api.health, retry: 0, staleTime: 30_000 });
+  const health = useQuery({
+    queryKey: queryKeys.health,
+    queryFn: api.health,
+    retry: 0,
+    staleTime: 5_000,
+    refetchInterval: (query) => (query.state.data?.daemon_running ? false : 5_000),
+  });
 
   const startDaemon = useApiMutation({
     mutationFn: () => api.startDaemon(),

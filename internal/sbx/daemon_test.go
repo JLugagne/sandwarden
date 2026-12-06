@@ -30,6 +30,31 @@ func TestDaemonStatusRunning(t *testing.T) {
 	}
 }
 
+func TestDaemonStatusRunningWithStatusGlyph(t *testing.T) {
+	newStubSbx(t, "  Status:  ● running\n  Socket:  /tmp/sandboxd.sock\n  Logs:    /tmp/daemon.log\n")
+	status, err := New("/nonexistent.sock").DaemonStatus(context.Background())
+	if err != nil {
+		t.Fatalf("daemon status: %v", err)
+	}
+	if !status.Running {
+		t.Fatalf("expected a running daemon with the CLI status glyph: %+v", status)
+	}
+	if status.Socket != "/tmp/sandboxd.sock" || status.Logs != "/tmp/daemon.log" {
+		t.Fatalf("unexpected status: %+v", status)
+	}
+}
+
+func TestDaemonStatusStoppedWithStatusGlyph(t *testing.T) {
+	newStubSbx(t, "  Status:  ○ stopped\n  Socket:  /tmp/sandboxd.sock\n")
+	status, err := New("/nonexistent.sock").DaemonStatus(context.Background())
+	if err != nil {
+		t.Fatalf("daemon status: %v", err)
+	}
+	if status.Running {
+		t.Fatalf("expected a stopped daemon with the CLI status glyph: %+v", status)
+	}
+}
+
 func TestStartDaemonRunsCLI(t *testing.T) {
 	logPath := newStubSbx(t, "")
 	if err := New("/nonexistent.sock").StartDaemon(context.Background()); err != nil {

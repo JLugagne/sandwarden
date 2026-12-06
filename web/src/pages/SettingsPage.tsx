@@ -122,7 +122,13 @@ const EMPTY_CACHE: CacheInput = {
 };
 
 export function SettingsPage() {
-  const health = useQuery({ queryKey: queryKeys.health, queryFn: api.health, retry: 0 });
+  const health = useQuery({
+    queryKey: queryKeys.health,
+    queryFn: api.health,
+    retry: 0,
+    staleTime: 5_000,
+    refetchInterval: (query) => (query.state.data?.daemon_running ? false : 5_000),
+  });
   const sbxCompatibility = useQuery({
     queryKey: queryKeys.sbxCompatibility,
     queryFn: api.sbxCompatibility,

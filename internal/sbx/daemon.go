@@ -27,7 +27,7 @@ func (c *Client) DaemonStatus(ctx context.Context) (DaemonStatus, error) {
 		value = strings.TrimSpace(value)
 		switch strings.ToLower(strings.TrimSpace(key)) {
 		case "status":
-			status.Running = strings.EqualFold(value, "running")
+			status.Running = daemonStatusRunning(value)
 			parsed = true
 		case "socket":
 			status.Socket = value
@@ -39,6 +39,17 @@ func (c *Client) DaemonStatus(ctx context.Context) (DaemonStatus, error) {
 		return DaemonStatus{}, err
 	}
 	return status, nil
+}
+
+// daemonStatusRunning reads the status word out of the CLI's decorated value,
+// such as "● running", "○ stopped" or "not running". sbx prefixes the word
+// with a state glyph, so an exact match on the whole value is not enough.
+func daemonStatusRunning(value string) bool {
+	lower := strings.ToLower(strings.TrimSpace(value))
+	if strings.Contains(lower, "not running") || strings.Contains(lower, "stopped") {
+		return false
+	}
+	return strings.Contains(lower, "running")
 }
 
 // StartDaemon runs `sbx daemon start`.

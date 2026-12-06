@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api } from "@/api/client";
@@ -93,6 +93,30 @@ describe("sandboxes page", () => {
     expect(await screen.findByText("Started")).toBeDefined();
     expect(sectionNames(container)).toEqual([{ heading: "Started (1)", names: ["alpha"] }]);
     expect(screen.queryByText("Stopped")).toBeNull();
+  });
+
+  it("drops the daemon banner after the daemon starts", async () => {
+    vi.mocked(api.health)
+      .mockResolvedValueOnce({
+        ok: false,
+        socket: "/run/sandboxd.sock",
+        sbx_binary: "/usr/bin/sbx",
+        daemon_running: false,
+        daemon_status: "stopped",
+      })
+      .mockResolvedValue({
+        ok: true,
+        socket: "/run/sandboxd.sock",
+        sbx_binary: "/usr/bin/sbx",
+        daemon_running: true,
+        daemon_status: "running",
+      });
+    renderPage();
+
+    expect(await screen.findByText("sandboxd is not running.")).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Start sandboxd" }));
+
+    await waitFor(() => expect(screen.queryByText("sandboxd is not running.")).toBeNull());
   });
 
   it("imports existing daemon sandboxes and reports the outcomes", async () => {
