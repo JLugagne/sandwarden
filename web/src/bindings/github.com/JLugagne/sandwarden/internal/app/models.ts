@@ -9,6 +9,43 @@ import * as fleet$0 from "../fleet/models.js";
 import * as sbx$0 from "../sbx/models.js";
 
 /**
+ * WorkspaceSbxenv is the probe result for <folder>/sbxenv.yaml. Exists is true
+ * even when Error is set (the file is there but could not be decoded).
+ */
+export interface WorkspaceSbxenv {
+    "folder": string;
+    "path": string;
+    "exists": boolean;
+    "error"?: string;
+    "values"?: WorkspaceSbxenvValues;
+}
+
+/**
+ * WorkspaceSbxenvValues are the create-form fields an existing sbxenv.yaml
+ * carries. Fields sbxenv cannot express are absent.
+ */
+export interface WorkspaceSbxenvValues {
+    "name": string;
+    "agent": string;
+    "workspaces": WorkspaceSbxenvWorkspace[] | null;
+    "clone": boolean;
+    "kits": string[] | null;
+    "kit_args": string[] | null;
+    "env": string[] | null;
+    "publish": string[] | null;
+}
+
+/**
+ * WorkspaceSbxenvWorkspace is one workspace row hydrated from a project
+ * folder's sbxenv.yaml.
+ */
+export interface WorkspaceSbxenvWorkspace {
+    "path": string;
+    "target": string;
+    "read_only": boolean;
+}
+
+/**
  * AgentsDoc is the instructions file mounted read-only at
  * /home/agent/.agents/AGENTS.md in every running sandbox. Default reports
  * whether Content still matches the built-in template.

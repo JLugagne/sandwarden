@@ -35,6 +35,7 @@ import type {
   Template,
   Terminal,
   VersionInfo,
+  WorkspaceSbxenv,
 } from "@/types";
 
 /**
@@ -281,6 +282,8 @@ export const api = {
   job: (id: string) => Desktop.Job(id).then((job) => job as unknown as JobView),
   cancelJob: (id: string) => Desktop.CancelJob(id),
   fsPick: (start?: string) => Desktop.PickFolder(start ?? "").then((path) => ({ path })),
+  inspectWorkspaceSbxenv: (folder: string) =>
+    Desktop.InspectWorkspaceSbxenv(folder).then((result) => result as unknown as WorkspaceSbxenv),
 
   caches: () => Desktop.ListCaches().then((rows) => asArray(rows).map(cacheView)),
   createCache: (body: CacheInput) => Desktop.CreateCache(cacheInput(body)).then(cacheView),

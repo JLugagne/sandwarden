@@ -26,7 +26,7 @@ import {
 import { cn } from "@/lib/cn";
 import { splitLines, splitList } from "@/lib/format";
 import { agentMenuGroups } from "@/lib/catalog";
-import type { CreateSandboxRequest, KitItemView, Template, WorkspaceInput } from "@/types";
+import type { CreateSandboxRequest, KitItemView, Template, WorkspaceInput, WorkspaceSbxenv } from "@/types";
 
 const AGENTS = [
   "claude",
@@ -185,6 +185,15 @@ export function CreateSandboxDialog({
   const [envFiles, setEnvFiles] = useState("");
   const [skillsMode, setSkillsMode] = useState("");
   const [staticMcp, setStaticMcp] = useState("");
+  const [sbxenvProbe, setSbxenvProbe] = useState<WorkspaceSbxenv | null>(null);
+  const [loadedSbxenvPath, setLoadedSbxenvPath] = useState<string | null>(null);
+
+  // The project folder that receives/loads sbxenv.yaml is the first writable
+  // workspace, matching the backend's rule.
+  const workspaceSbxenvFolder = useMemo(
+    () => workspaces.find((workspace) => !workspace.read_only && workspace.path.trim() !== "")?.path.trim() ?? "",
+    [workspaces],
+  );
 
   const templates = useQuery({ queryKey: queryKeys.templates, queryFn: api.templates });
   const kitItems = useQuery({ queryKey: queryKeys.kitItems, queryFn: () => api.kitItems() });
@@ -288,6 +297,30 @@ export function CreateSandboxDialog({
     if (jobId) setTab("progress");
   }, [jobId]);
 
+  useEffect(() => {
+    setLoadedSbxenvPath((current) => (current && !current.startsWith(workspaceSbxenvFolder) ? null : current));
+    if (!open || workspaceSbxenvFolder === "" || typeof api.inspectWorkspaceSbxenv !== "function") {
+      setSbxenvProbe(null);
+      return;
+    }
+    let active = true;
+    setSbxenvProbe(null);
+    const timer = window.setTimeout(() => {
+      api
+        .inspectWorkspaceSbxenv(workspaceSbxenvFolder)
+        .then((result) => {
+          if (active) setSbxenvProbe(result);
+        })
+        .catch(() => {
+          if (active) setSbxenvProbe(null);
+        });
+    }, 250);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [open, workspaceSbxenvFolder]);
+
   const seeded = useRef(false);
   useEffect(() => {
     if (!open) {
@@ -334,8 +367,43 @@ export function CreateSandboxDialog({
     setEnvFiles("");
     setSkillsMode("");
     setStaticMcp("");
+    setSbxenvProbe(null);
+    setLoadedSbxenvPath(null);
     setJobId(null);
     setBusy(false);
+  }
+
+  function loadWorkspaceSbxenv() {
+    const values = sbxenvProbe?.values;
+    if (!sbxenvProbe || !values) return;
+    setAgent(values.agent);
+    setName(values.name ?? "");
+    const loadedWorkspaces = (values.workspaces ?? []).map((workspace) => ({
+      path: workspace.path,
+      target: workspace.target || undefined,
+      read_only: workspace.read_only,
+    }));
+    setWorkspaces(loadedWorkspaces.length > 0 ? loadedWorkspaces : EMPTY_WORKSPACES);
+    setClone(Boolean(values.clone));
+    setKits((values.kits ?? []).join("\n"));
+    setEnv((values.env ?? []).join("\n"));
+    setPublish((values.publish ?? []).join("\n"));
+    const loadedArgs: KitArgRow[] = [];
+    for (const raw of values.kit_args ?? []) {
+      const separator = raw.indexOf("=");
+      const key = (separator < 0 ? raw : raw.slice(0, separator)).trim();
+      if (!key) continue;
+      loadedArgs.push({
+        id: newKitArgId(),
+        key,
+        value: separator < 0 ? "" : raw.slice(separator + 1),
+        auto: false,
+      });
+    }
+    setKitArgs(loadedArgs);
+    setLoadedSbxenvPath(sbxenvProbe.path);
+    setTab("general");
+    toast.push({ tone: "success", title: "Loaded sbxenv.yaml", body: sbxenvProbe.path });
   }
 
   function close() {
@@ -581,6 +649,25 @@ export function CreateSandboxDialog({
                   <IconPlus className="size-3.5" /> Add workspace
                 </Button>
               </div>
+              {sbxenvProbe?.exists ? (
+                <div
+                  role="status"
+                  className="flex flex-wrap items-center gap-3 rounded-sm border border-warning/40 bg-warning-soft px-3 py-2 text-xs"
+                >
+                  <span className="flex-1 text-warning">
+                    {sbxenvProbe.error
+                      ? `sbxenv.yaml already exists in ${sbxenvProbe.folder} but could not be read: ${sbxenvProbe.error}`
+                      : loadedSbxenvPath === sbxenvProbe.path
+                        ? `Loaded ${sbxenvProbe.path}. The existing file will be left untouched.`
+                        : `sbxenv.yaml already exists in ${sbxenvProbe.folder}. Load it instead of replacing it — creating the sandbox will not overwrite it.`}
+                  </span>
+                  {!sbxenvProbe.error && sbxenvProbe.values ? (
+                    <Button size="sm" variant="outline" onClick={loadWorkspaceSbxenv}>
+                      Load sbxenv.yaml
+                    </Button>
+                  ) : null}
+                </div>
+              ) : null}
               {workspacesUnsupported ? (
                 <p className="text-2xs text-warning">{unsupportedHint("create.workspaces")}</p>
               ) : null}

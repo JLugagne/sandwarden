@@ -33,6 +33,11 @@ sandwarden export --sbxenv -o DIR               # one <slug>.sbxenv.yaml per san
   keys are sorted, and `kits`, workspaces and ports keep their file order, so the output can
   be pinned by a test.
 
+When a sandbox is created with a writable workspace folder, sandwarden also writes the
+corresponding `sbxenv.yaml` into that project folder (its primary workspace). An existing
+`sbxenv.yaml` there is never replaced: the create job reports that it was left untouched,
+and the create form detects it and offers to **Load sbxenv.yaml** into the form instead.
+
 ## What is exported
 
 | `sbxenv.yaml` | sandwarden source | Notes |

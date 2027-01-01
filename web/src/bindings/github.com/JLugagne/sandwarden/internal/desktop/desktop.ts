@@ -277,6 +277,14 @@ export function ImportSandboxes(req: $models.ImportSandboxesRequest): $Cancellab
 }
 
 /**
+ * InspectWorkspaceSbxenv reports whether a project folder already contains an
+ * sbxenv.yaml and returns the fields the create form can load from it.
+ */
+export function InspectWorkspaceSbxenv(folder: string): $CancellablePromise<app$0.WorkspaceSbxenv> {
+    return $Call.ByID(311795495, folder);
+}
+
+/**
  * ImportSecrets starts a bulk import as a job, returning the job id whose
  * output streams over hub events.
  */

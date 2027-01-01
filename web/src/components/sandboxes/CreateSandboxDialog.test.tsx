@@ -42,6 +42,11 @@ vi.mock("@/api/client", () => ({
     templates: vi.fn(async () => []),
     kitItems: vi.fn(async () => []),
     fsPick: vi.fn(async () => ({ path: "/picked/folder" })),
+    inspectWorkspaceSbxenv: vi.fn(async (folder: string) => ({
+      folder,
+      path: `${folder}/sbxenv.yaml`,
+      exists: false,
+    })),
     createSandbox: vi.fn(async () => ({ job_id: "job-1" })),
     sbxCompatibility: vi.fn(async () => ({ version: "v0.54.0", known: true, features: [] })),
   },
@@ -614,6 +619,34 @@ describe("CreateSandboxDialog bug fixes", () => {
     expect(await screen.findByText("Creation failed.")).toBeDefined();
     expect(screen.queryByText("Creating the sandbox…")).toBeNull();
     expect(screen.getAllByText(/Create failed/)).toHaveLength(1);
+  });
+
+  it("suggests loading an existing workspace sbxenv.yaml instead of replacing it", async () => {
+    vi.mocked(api.kitItems).mockResolvedValue([]);
+    vi.mocked(api.inspectWorkspaceSbxenv).mockResolvedValueOnce({
+      folder: "/work/project",
+      path: "/work/project/sbxenv.yaml",
+      exists: true,
+      values: {
+        name: "loaded-box",
+        agent: "codex",
+        workspaces: [{ path: "/work/project", target: "", read_only: false }],
+        clone: true,
+        kits: ["./my-kit"],
+        kit_args: ["my-kit.version=1.2.3"],
+        env: ["NODE_ENV=development"],
+        publish: ["8080:80"],
+      },
+    });
+    renderDialog();
+
+    fireEvent.change(screen.getByLabelText("Host path"), { target: { value: "/work/project" } });
+    expect(await screen.findByText(/sbxenv.yaml already exists in \/work\/project/)).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Load sbxenv.yaml" }));
+
+    expect((screen.getByLabelText(/^Name \(optional\)/) as HTMLInputElement).value).toBe("loaded-box");
+    expect(screen.getByLabelText(/^Agent/).textContent).toContain("codex");
+    expect(await screen.findByText(/Loaded \/work\/project\/sbxenv\.yaml/)).toBeDefined();
   });
 
   it("offers v3 workload kits as agents and keeps them out of the mixin picker", async () => {

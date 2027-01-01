@@ -76,6 +76,12 @@ func (d *Desktop) CreateSandbox(req CreateSandboxRequest) (string, error) {
 	return d.app.StartCreateJob(create, req.JobID), nil
 }
 
+// InspectWorkspaceSbxenv reports whether a project folder already contains an
+// sbxenv.yaml and returns the fields the create form can load from it.
+func (d *Desktop) InspectWorkspaceSbxenv(folder string) (app.WorkspaceSbxenv, error) {
+	return d.app.InspectWorkspaceSbxenv(folder)
+}
+
 // DeleteSandbox removes a sandbox, optionally purging its config directory.
 func (d *Desktop) DeleteSandbox(name string, force, purgeConfig bool) error {
 	return d.app.DeleteSandbox(d.root, name, force, purgeConfig)

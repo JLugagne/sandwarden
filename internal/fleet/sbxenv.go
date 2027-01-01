@@ -414,6 +414,12 @@ func sbxenvWorkspacesFrom(c *SandboxCreate, report *[]string) (*SbxenvWorkspace,
 	return workspace, additional
 }
 
+// ParseWorkspaceEntry separates a PATH[:TARGET][:ro] workspace entry into its
+// host path, optional container target and read-only marker.
+func ParseWorkspaceEntry(raw string) (path, target string, readOnly bool) {
+	return sbxenvSplitWorkspace(raw)
+}
+
 // sbxenvSplitWorkspace separates a PATH[:TARGET][:ro] workspace entry into its
 // host path, optional container target and read-only marker.
 func sbxenvSplitWorkspace(raw string) (string, string, bool) {

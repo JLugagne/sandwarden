@@ -70,7 +70,8 @@ describe("daemon restart banner", () => {
   it("stays hidden while the CLI and daemon versions match", async () => {
     renderLayout();
 
-    await screen.findByText("Search");
+    await screen.findByRole("navigation", { name: "Main" });
+    expect(screen.queryByRole("button", { name: /Search/ })).toBeNull();
     expect(screen.queryByText(/sandboxd still runs/)).toBeNull();
     expect(screen.queryByRole("button", { name: "Restart daemon" })).toBeNull();
   });
@@ -117,7 +118,7 @@ describe("layout staleness hint", () => {
   it("stays quiet while every file matches the in-memory state", async () => {
     renderLayout();
 
-    await screen.findByText("Search");
+    await screen.findByRole("navigation", { name: "Main" });
     expect(screen.queryByText(/changed on disk/)).toBeNull();
   });
 });

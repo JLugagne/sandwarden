@@ -86,6 +86,22 @@ describe("sandboxes page", () => {
     ]);
   });
 
+  it("filters the cards by name, workspace or agent", async () => {
+    const { container } = renderPage();
+    await screen.findByText("Started");
+
+    const input = screen.getByLabelText("Search sandboxes");
+    fireEvent.change(input, { target: { value: "brav" } });
+    expect(screen.queryByText("Started")).toBeNull();
+    expect(sectionNames(container)).toEqual([{ heading: "Stopped (1)", names: ["bravo"] }]);
+
+    fireEvent.change(input, { target: { value: "/w/charlie" } });
+    expect(sectionNames(container)).toEqual([{ heading: "Started (1)", names: ["charlie"] }]);
+
+    fireEvent.change(input, { target: { value: "nope" } });
+    expect(screen.getByText(/No sandbox matches/)).toBeDefined();
+  });
+
   it("leaves out a section that has no sandboxes", async () => {
     listSandboxes.mockResolvedValueOnce([sandbox("alpha", true)]);
     const { container } = renderPage();

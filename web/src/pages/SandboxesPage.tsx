@@ -6,12 +6,13 @@ import { queryKeys } from "@/store/realtime";
 import { CreateSandboxDialog } from "@/components/sandboxes/CreateSandboxDialog";
 import { ImportSandboxesDialog } from "@/components/sandboxes/ImportSandboxesDialog";
 import { SandboxCard } from "@/components/sandboxes/SandboxCard";
-import { Button, EmptyState, ErrorNote, IconPlus, PageHeader, Spinner } from "@/components/ui";
+import { Button, EmptyState, ErrorNote, IconPlus, IconSearch, Input, PageHeader, Spinner } from "@/components/ui";
 import type { SandboxSummary } from "@/types";
 
 export function SandboxesPage() {
   const [creating, setCreating] = useState(false);
   const [importing, setImporting] = useState(false);
+  const [search, setSearch] = useState("");
   const sandboxes = useQuery({ queryKey: queryKeys.sandboxes, queryFn: api.listSandboxes });
   const health = useQuery({
     queryKey: queryKeys.health,
@@ -28,8 +29,16 @@ export function SandboxesPage() {
   });
 
   const rows = sandboxes.data ?? [];
-  const started = rows.filter((sandbox) => sandbox.running);
-  const stopped = rows.filter((sandbox) => !sandbox.running);
+  const query = search.trim().toLowerCase();
+  const filtered = query
+    ? rows.filter((sandbox) =>
+        [sandbox.name, sandbox.workspace, sandbox.agent ?? "", sandbox.daemon_profile ?? ""].some((value) =>
+          value.toLowerCase().includes(query),
+        ),
+      )
+    : rows;
+  const started = filtered.filter((sandbox) => sandbox.running);
+  const stopped = filtered.filter((sandbox) => !sandbox.running);
 
   return (
     <>
@@ -69,6 +78,21 @@ export function SandboxesPage() {
 
       <ErrorNote error={sandboxes.error} className="mb-4" />
 
+      {rows.length > 0 ? (
+        <div className="mb-4 max-w-sm">
+          <div className="relative">
+            <IconSearch className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-faint" />
+            <Input
+              aria-label="Search sandboxes"
+              placeholder="Search sandboxes…"
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              className="pl-8"
+            />
+          </div>
+        </div>
+      ) : null}
+
       {sandboxes.isLoading ? (
         <div className="flex justify-center py-16">
           <Spinner />
@@ -83,6 +107,8 @@ export function SandboxesPage() {
             </Button>
           }
         />
+      ) : filtered.length === 0 ? (
+        <p className="py-10 text-center text-sm text-muted">No sandbox matches “{search.trim()}”.</p>
       ) : (
         <div className="flex flex-col gap-6">
           <SandboxSection title="Started" sandboxes={started} />

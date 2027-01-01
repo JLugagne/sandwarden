@@ -361,6 +361,31 @@ export interface SandboxProfileMount {
   attached: boolean;
 }
 
+export interface WorkspaceSbxenvWorkspace {
+  path: string;
+  target: string;
+  read_only: boolean;
+}
+
+export interface WorkspaceSbxenvValues {
+  name: string;
+  agent: string;
+  workspaces: WorkspaceSbxenvWorkspace[] | null;
+  clone: boolean;
+  kits: string[] | null;
+  kit_args: string[] | null;
+  env: string[] | null;
+  publish: string[] | null;
+}
+
+export interface WorkspaceSbxenv {
+  folder: string;
+  path: string;
+  exists: boolean;
+  error?: string;
+  values?: WorkspaceSbxenvValues;
+}
+
 export interface CacheInput {
   name: string;
   description: string;

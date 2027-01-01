@@ -519,14 +519,20 @@ func (a *App) CreateSandbox(ctx context.Context, req CreateRequest, w io.Writer)
 		return err
 	}
 	var errs []error
+	var saved *fleet.Sandbox
 	if err := a.withFleetLock(func() error {
-		_, err := a.recordCreatedSandbox(name, req)
+		var err error
+		saved, err = a.recordCreatedSandbox(name, req)
 		return err
 	}); err != nil {
 		fmt.Fprintf(w, "config: %v\n", err)
 		errs = append(errs, fmt.Errorf("config: %w", err))
 	} else {
 		fmt.Fprintf(w, "config: saved %s\n", a.sandboxConfigPath(name))
+		if err := writeWorkspaceSbxenv(w, saved, req.Opts.Workspaces); err != nil {
+			fmt.Fprintf(w, "workspace config: %v\n", err)
+			errs = append(errs, fmt.Errorf("workspace config: %w", err))
+		}
 	}
 	if err := a.Store.ClearAppliedForSandbox(ctx, name); err != nil {
 		errs = append(errs, fmt.Errorf("clear applied rules: %w", err))

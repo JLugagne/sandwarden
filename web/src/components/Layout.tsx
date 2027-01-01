@@ -14,8 +14,7 @@ import {
   setNotificationsEnabled,
 } from "@/lib/notifications";
 import { queryKeys } from "@/store/realtime";
-import { Button, ConfirmDialog, IconAlert, IconRefresh, IconSearch } from "@/components/ui";
-import { OPEN_SEARCH_EVENT, SearchOverlay } from "@/components/SearchOverlay";
+import { Button, ConfirmDialog, IconAlert, IconRefresh } from "@/components/ui";
 
 const NAV = [
   { to: "/", label: "Sandboxes", end: true },
@@ -96,18 +95,6 @@ export function Layout() {
           sand<span className="text-accent">warden</span>
         </div>
 
-        <div className="px-2 pb-1">
-          <button
-            type="button"
-            onClick={() => window.dispatchEvent(new Event(OPEN_SEARCH_EVENT))}
-            className="flex w-full items-center gap-2 rounded-sm border border-border px-2.5 py-1.5 text-xs text-muted transition-colors hover:bg-hover hover:text-fg"
-          >
-            <IconSearch className="size-3.5 shrink-0" />
-            Search
-            <kbd className="ml-auto rounded border border-border px-1 text-2xs text-faint">⌘K</kbd>
-          </button>
-        </div>
-
         <nav className="flex flex-1 flex-col gap-0.5 px-2" aria-label="Main">
           {NAV.map((item) => (
             <NavLink
@@ -180,8 +167,6 @@ export function Layout() {
           <Outlet />
         </div>
       </main>
-
-      <SearchOverlay />
 
       <ConfirmDialog
         open={confirmRestart}

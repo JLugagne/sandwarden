@@ -24,5 +24,8 @@ export type {
     SandboxDetail,
     SandboxDirectMount,
     SandboxProfileMount,
-    SandboxSummary
+    SandboxSummary,
+    WorkspaceSbxenv,
+    WorkspaceSbxenvValues,
+    WorkspaceSbxenvWorkspace
 } from "./models.js";
