@@ -22,6 +22,14 @@ Everything is stored as plain files on disk, so sandbox definitions can be revie
 shared and recreated identically. The same files drive both the desktop app and the `sandwarden`
 CLI, keeping interactive work and automation in sync.
 
+## Creating a sandbox
+
+![Creating a sandbox from the form editor](docs/assets/create-sandbox.gif)
+
+Fill in the form editor, choose the agent, workspace and resources it needs, then create the
+sandbox. Every setting is written to a portable `sbxenv.yaml` that can be committed, shared or
+reused from the CLI.
+
 ## Features
 
 - **Sandboxes** — create (agent, workspaces with optional in-container targets, CPUs/memory, published
