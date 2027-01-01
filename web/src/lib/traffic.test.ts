@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { classifyTraffic, groupBySandbox, hostMatches, trafficKey } from "@/lib/traffic";
+import { classifyTraffic, conflictingExactRules, groupBySandbox, hostMatches, trafficKey } from "@/lib/traffic";
 import type { LogEntry, PolicyRule } from "@/types";
 
 function entry(host: string, vm = "box"): LogEntry {
@@ -84,11 +84,120 @@ describe("classifyTraffic", () => {
 
     expect(view.denied.map((e) => e.host)).toEqual(["exact.test"]);
   });
+
+  it("keeps blocked hosts pending when only catch-all wildcard rules match", () => {
+    const log = {
+      blocked_hosts: [entry("new.test"), entry("ok.test")],
+      allowed_hosts: [],
+    };
+    const rules = [
+      rule("deny", ["**"], "box"),
+      rule("allow", ["*"], "box"),
+      rule("allow", ["ok.test"], "box"),
+    ];
+
+    const view = classifyTraffic(log, rules, "box");
+
+    expect(view.pending.map((e) => e.host)).toEqual(["new.test"]);
+    expect(view.allowed.map((e) => e.host)).toEqual(["ok.test"]);
+    expect(view.allowed[0].rule).toBe("allow-ok.test-box");
+    expect(view.denied).toHaveLength(0);
+  });
+
+  it("ignores http-level and URL-path rules for host classification", () => {
+    const httpDeny: PolicyRule = {
+      ...rule("http-deny", ["https://api.test/admin"], "box"),
+      resource_type: "http",
+    };
+    const pathAllow: PolicyRule = rule("allow", ["https://docs.test/public"], "box");
+    const log = {
+      blocked_hosts: [entry("api.test"), entry("docs.test")],
+      allowed_hosts: [],
+    };
+
+    const view = classifyTraffic(log, [httpDeny, pathAllow], "box");
+
+    expect(view.pending.map((e) => e.host)).toEqual(["api.test", "docs.test"]);
+    expect(view.denied).toHaveLength(0);
+    expect(view.allowed).toHaveLength(0);
+  });
+
+  it("respects applies_to when sandbox_id is absent on non-global rules", () => {
+    const scopedRule: PolicyRule = {
+      ...rule("deny", ["secret.test"]),
+      scope: "local",
+      applies_to: "box-2",
+      sandbox_id: undefined,
+    };
+    const log = { blocked_hosts: [entry("secret.test", "box")], allowed_hosts: [] };
+
+    const viewForBox = classifyTraffic(log, [scopedRule], "box");
+    expect(viewForBox.pending.map((e) => e.host)).toEqual(["secret.test"]);
+    expect(viewForBox.denied).toHaveLength(0);
+
+    const viewForBox2 = classifyTraffic(undefined, [scopedRule], "box-2");
+    expect(viewForBox2.denied).toHaveLength(1);
+    expect(viewForBox2.denied[0].vm_name).toBe("box-2");
+  });
+
+  it("ignores disabled and inactive rules for both pending and synthetic denied lists", () => {
+    const disabled: PolicyRule = { ...rule("deny", ["disabled.test"], "box"), status: "disabled" };
+    const inactive: PolicyRule = { ...rule("allow", ["inactive.test"], "box"), status: "inactive" };
+    const log = {
+      blocked_hosts: [entry("disabled.test"), entry("inactive.test")],
+      allowed_hosts: [],
+    };
+
+    const view = classifyTraffic(log, [disabled, inactive], "box");
+
+    expect(view.pending.map((e) => e.host)).toEqual(["disabled.test", "inactive.test"]);
+    expect(view.denied).toHaveLength(0);
+    expect(view.allowed).toHaveLength(0);
+  });
+});
+
+describe("conflictingExactRules", () => {
+  it("returns only editable single-resource exact rules matching the opposite decision and scope", () => {
+    const rules: PolicyRule[] = [
+      rule("deny", ["x.test"], "box"),
+      rule("deny", ["*.test"], "box"),
+      rule("deny", ["x.test", "y.test"], "box"),
+      { ...rule("deny", ["x.test"], "box"), id: "ro", editable: false },
+      rule("deny", ["x.test"], "box-2"),
+      rule("allow", ["x.test"], "box"),
+    ];
+
+    const matches = conflictingExactRules(rules, entry("x.test", "box"), "allow");
+    expect(matches.map((r) => r.id)).toEqual(["deny-x.test-box"]);
+  });
+
+  it("never deletes a global rule when acting from a scoped sandbox view", () => {
+    const globalDeny = rule("deny", ["ads.test"]);
+    const syntheticGlobal = entry("ads.test", "");
+
+    expect(conflictingExactRules([globalDeny], syntheticGlobal, "allow", "box")).toEqual([]);
+    expect(conflictingExactRules([globalDeny], syntheticGlobal, "allow").map((r) => r.id)).toEqual(["deny-ads.test-"]);
+  });
+
+  it("ignores disabled, http-level and path rules when finding conflicts", () => {
+    const rules: PolicyRule[] = [
+      { ...rule("deny", ["x.test"], "box"), status: "disabled" },
+      { ...rule("http-deny", ["x.test"], "box"), resource_type: "http" },
+      rule("deny", ["https://x.test/admin"], "box"),
+    ];
+
+    expect(conflictingExactRules(rules, entry("x.test", "box"), "allow")).toEqual([]);
+  });
 });
 
 describe("groupBySandbox", () => {
   it("batches hosts per sandbox without duplicates", () => {
     const groups = groupBySandbox([entry("a.test"), entry("b.test"), entry("a.test"), entry("c.test", "box-2")]);
     expect(groups).toEqual({ box: ["a.test", "b.test"], "box-2": ["c.test"] });
+  });
+
+  it("uses fallbackSandbox when vm_name is empty", () => {
+    const groups = groupBySandbox([entry("global.test", ""), entry("other.test", "box-2")], "box");
+    expect(groups).toEqual({ box: ["global.test"], "box-2": ["other.test"] });
   });
 });

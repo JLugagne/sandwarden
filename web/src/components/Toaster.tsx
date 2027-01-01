@@ -5,11 +5,17 @@ import { IconAlert, IconCheck, IconInfo, IconX } from "@/components/ui/Icons";
 
 export type ToastTone = "info" | "success" | "warning" | "danger";
 
+export interface ToastAction {
+  label: string;
+  onClick: () => void;
+}
+
 export interface Toast {
   id: number;
   title: string;
   body?: string;
   tone: ToastTone;
+  action?: ToastAction;
 }
 
 interface ToastApi {
@@ -62,6 +68,18 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
                 <div className="min-w-0 flex-1">
                   <div className="text-sm font-medium break-words">{toast.title}</div>
                   {toast.body ? <div className="mt-0.5 text-xs break-words text-muted">{toast.body}</div> : null}
+                  {toast.action ? (
+                    <button
+                      type="button"
+                      className="mt-1.5 text-xs font-medium text-accent hover:underline"
+                      onClick={() => {
+                        toast.action?.onClick();
+                        setToasts((current) => current.filter((item) => item.id !== toast.id));
+                      }}
+                    >
+                      {toast.action.label}
+                    </button>
+                  ) : null}
                 </div>
                 <button
                   type="button"

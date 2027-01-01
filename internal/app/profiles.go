@@ -194,9 +194,9 @@ func (a *App) AddRulesToProfile(ctx context.Context, slug, decision string, patt
 		if err := a.Fleet.SaveProfile(p); err != nil {
 			return err
 		}
-		a.convergeProfileRules(ctx, p)
+		convergeErr := a.convergeProfileRules(ctx, p)
 		a.Notify(TopicProfiles)
-		return nil
+		return convergeErr
 	})
 }
 
@@ -219,9 +219,9 @@ func (a *App) RemoveRuleFromProfile(ctx context.Context, slug, decision, pattern
 		if err := a.Fleet.SaveProfile(p); err != nil {
 			return err
 		}
-		a.convergeProfileRules(ctx, p)
+		convergeErr := a.convergeProfileRules(ctx, p)
 		a.Notify(TopicProfiles)
-		return nil
+		return convergeErr
 	})
 }
 
@@ -482,18 +482,35 @@ func (a *App) applyProfileRules(ctx context.Context, p *fleet.Profile, target st
 
 // convergeProfileRules re-applies a profile everywhere it is active. The
 // caller holds the fleet lock.
-func (a *App) convergeProfileRules(ctx context.Context, p *fleet.Profile) {
+func (a *App) convergeProfileRules(ctx context.Context, p *fleet.Profile) error {
+	var errs []error
+	var affected []string
 	if p.App.Global {
-		if sandboxes, err := a.Sbx.ListSandboxes(ctx); err == nil {
+		sandboxes, err := a.Sbx.ListSandboxes(ctx)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("list sandboxes: %w", err))
+		} else {
 			for _, s := range sandboxes {
-				_ = a.applyProfileToTarget(ctx, p, s.Name)
+				affected = append(affected, s.Name)
+				if err := a.applyProfileToTarget(ctx, p, s.Name); err != nil {
+					errs = append(errs, fmt.Errorf("%s: %w", s.Name, err))
+				}
 			}
 		}
-		return
+	} else {
+		for _, s := range a.sandboxesReferencingProfile(p.Slug) {
+			affected = append(affected, s.Name())
+			if err := a.applyProfileToTarget(ctx, p, s.Name()); err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", s.Name(), err))
+			}
+		}
 	}
-	for _, s := range a.sandboxesReferencingProfile(p.Slug) {
-		_ = a.applyProfileToTarget(ctx, p, s.Name())
+	a.Notify(TopicPolicyRules)
+	a.Notify(TopicTraffic)
+	for _, name := range affected {
+		a.Notify(TopicSandbox(name))
 	}
+	return errors.Join(errs...)
 }
 
 func (a *App) clearOtherDefaults(keepSlug string) {

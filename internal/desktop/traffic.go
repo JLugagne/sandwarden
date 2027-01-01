@@ -52,7 +52,7 @@ func (d *Desktop) SandboxPolicyAction(name, action string, resources []string) (
 	switch action {
 	case "allow", "deny", "http-allow", "http-deny":
 	default:
-		return nil, errors.New("action must be allow or deny")
+		return nil, errors.New("action must be allow, deny, http-allow or http-deny")
 	}
 	cleaned := cleanStrings(resources)
 	if len(cleaned) == 0 {

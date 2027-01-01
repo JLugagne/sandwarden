@@ -21,6 +21,32 @@ export function bareHost(host: string): string {
   return h.replace(/:\d+$/, ""); // strip port
 }
 
+export function isCatchAllResource(resource: string): boolean {
+  const want = bareHost(resource);
+  return want === "*" || want === "**";
+}
+
+export function isHttpRule(rule: PolicyRule): boolean {
+  const decision = (rule.decision ?? "").trim().toLowerCase();
+  if (decision.startsWith("http-") || decision.startsWith("http_")) return true;
+  return (rule.resource_type ?? "").trim().toLowerCase() === "http";
+}
+
+export function isUrlPathResource(resource: string): boolean {
+  const normalized = resource.trim().toLowerCase().replace(/^[a-z][a-z0-9+.-]*:\/\//, "");
+  return normalized.includes("/");
+}
+
+export function isRuleActive(rule: PolicyRule): boolean {
+  const status = (rule.status ?? "").trim().toLowerCase();
+  return status !== "disabled" && status !== "inactive";
+}
+
+/** Whether an entry in Denied was synthesized from a policy rule rather than a proxy log event. */
+export function isSyntheticTrafficEntry(entry: LogEntry): boolean {
+  return entry.count_since === 0 && !entry.last_seen && !entry.since;
+}
+
 export function sandboxMatches(a: string | undefined, b: string | undefined): boolean {
   if (!a && !b) return true;
   if (!a || !b) return false;
@@ -42,26 +68,73 @@ export function hostMatches(pattern: string, host: string): boolean {
   return want === got;
 }
 
-function appliesTo(rule: PolicyRule, sandbox: string): boolean {
-  return !rule.sandbox_id || sandboxMatches(rule.sandbox_id, sandbox);
+function ruleScopeSandbox(rule: PolicyRule): string {
+  if (rule.sandbox_id) return rule.sandbox_id;
+  if ((rule.scope ?? "").trim().toLowerCase() === "global") return "";
+  return rule.applies_to || "";
 }
 
-function decisionOf(rules: PolicyRule[], entry: LogEntry): "allow" | "deny" | null {
-  let allowed = false;
+function appliesTo(rule: PolicyRule, sandbox: string): boolean {
+  const target = ruleScopeSandbox(rule);
+  return !target || sandboxMatches(target, sandbox);
+}
+
+function decisionMatch(rules: PolicyRule[], entry: LogEntry): { decision: "allow" | "deny"; rule: PolicyRule } | null {
+  let allowedRule: PolicyRule | null = null;
   for (const rule of rules) {
-    if (rule.status && (rule.status.toLowerCase() === "disabled" || rule.status.toLowerCase() === "inactive")) continue;
+    if (!isRuleActive(rule)) continue;
+    if (isHttpRule(rule)) continue;
     if (!appliesTo(rule, entry.vm_name)) continue;
-    if (!(rule.resources ?? []).some((resource) => hostMatches(resource, entry.host))) continue;
-    if (rule.decision.toLowerCase().includes("deny")) return "deny";
-    if (rule.decision.toLowerCase().includes("allow")) allowed = true;
+    const matched = (rule.resources ?? []).some(
+      (resource) => !isCatchAllResource(resource) && !isUrlPathResource(resource) && hostMatches(resource, entry.host),
+    );
+    if (!matched) continue;
+    const decision = (rule.decision ?? "").toLowerCase();
+    if (decision.includes("deny")) return { decision: "deny", rule };
+    if (decision.includes("allow") && !allowedRule) allowedRule = rule;
   }
-  return allowed ? "allow" : null;
+  return allowedRule ? { decision: "allow", rule: allowedRule } : null;
 }
 
 /**
- * Splits a proxy log into pending / denied / allowed. When `sandbox` is given
- * the view is scoped to that sandbox: other sandboxes' rules are ignored while
- * global rules still apply. Without a scope every rule is considered.
+ * Editable, single-resource host rules on the same target scope whose decision
+ * contradicts `decision`, so overriding a decided host removes the conflicting
+ * exact rule instead of leaving it stuck under deny-wins precedence.
+ */
+export function conflictingExactRules(
+  rules: PolicyRule[],
+  entry: LogEntry,
+  decision: "allow" | "deny",
+  fallbackSandbox?: string,
+): PolicyRule[] {
+  const opposite = decision === "allow" ? "deny" : "allow";
+  const targetSandbox = entry.vm_name || fallbackSandbox || "";
+  const wantHost = bareHost(entry.host);
+  return rules.filter((rule) => {
+    if (!rule.editable || !rule.id || !isRuleActive(rule) || isHttpRule(rule)) return false;
+    const ruleDecision = (rule.decision ?? "").toLowerCase();
+    if (!ruleDecision.includes(opposite)) return false;
+    const resources = rule.resources ?? [];
+    if (resources.length !== 1) return false;
+    const res = resources[0];
+    if (isCatchAllResource(res) || isUrlPathResource(res) || res.includes("*")) return false;
+    if (bareHost(res) !== wantHost) return false;
+    const scope = ruleScopeSandbox(rule);
+    if (!targetSandbox) return !scope;
+    return Boolean(scope) && sandboxMatches(scope, targetSandbox);
+  });
+}
+
+function ruleLabel(rule: PolicyRule): string {
+  return rule.name || rule.id || rule.decision;
+}
+
+/**
+ * Splits a proxy log into pending / denied / allowed. Catch-all rules (`*`,
+ * `**`) and HTTP/path rules do not remove a host from pending. When `sandbox`
+ * is given the view is scoped to that sandbox: other sandboxes' rules are
+ * ignored while global rules still apply. Without a scope every rule is
+ * considered.
  */
 export function classifyTraffic(log: PolicyLog | undefined, rules: PolicyRule[], sandbox?: string): TrafficView {
   const view: TrafficView = { pending: [], denied: [], allowed: [] };
@@ -69,11 +142,13 @@ export function classifyTraffic(log: PolicyLog | undefined, rules: PolicyRule[],
   const denied = new Map<string, LogEntry>();
   for (const entry of log?.allowed_hosts ?? []) allowed.set(trafficKey(entry), entry);
   for (const entry of log?.blocked_hosts ?? []) {
-    const decision = decisionOf(rules, entry);
-    if (decision === "deny") {
-      denied.set(trafficKey(entry), entry);
-    } else if (decision === "allow") {
-      if (!allowed.has(trafficKey(entry))) allowed.set(trafficKey(entry), entry);
+    const match = decisionMatch(rules, entry);
+    if (match?.decision === "deny") {
+      denied.set(trafficKey(entry), { ...entry, rule: ruleLabel(match.rule) });
+    } else if (match?.decision === "allow") {
+      if (!allowed.has(trafficKey(entry))) {
+        allowed.set(trafficKey(entry), { ...entry, rule: ruleLabel(match.rule) });
+      }
     } else {
       view.pending.push(entry);
     }
@@ -81,24 +156,25 @@ export function classifyTraffic(log: PolicyLog | undefined, rules: PolicyRule[],
 
   // Include explicit deny rules so rejected domains are visible even before or without logged proxy events
   for (const rule of rules) {
-    if (rule.status && (rule.status.toLowerCase() === "disabled" || rule.status.toLowerCase() === "inactive")) continue;
-    if (!rule.decision.toLowerCase().includes("deny")) continue;
+    if (!isRuleActive(rule) || isHttpRule(rule)) continue;
+    if (!(rule.decision ?? "").toLowerCase().includes("deny")) continue;
+    const scopeSandbox = ruleScopeSandbox(rule);
     // A scoped view only surfaces rules global to every sandbox or attached to
     // the sandbox being viewed, never another sandbox's rules.
-    if (sandbox && rule.sandbox_id && !sandboxMatches(rule.sandbox_id, sandbox)) continue;
+    if (sandbox && scopeSandbox && !sandboxMatches(scopeSandbox, sandbox)) continue;
     for (const res of rule.resources ?? []) {
-      if (res === "*" || res === "**") continue;
+      if (isCatchAllResource(res) || isUrlPathResource(res)) continue;
       const host = bareHost(res);
       // Wildcard patterns are not concrete hosts: listing them in a Host
       // column would read as a recorded host instead of a policy pattern.
       if (!host || host.includes("*")) continue;
       const alreadyCovered = [...denied.values()].some(
-        (e) => hostMatches(res, e.host) && (!rule.sandbox_id || sandboxMatches(e.vm_name, rule.sandbox_id)),
+        (e) => hostMatches(res, e.host) && (!scopeSandbox || sandboxMatches(e.vm_name, scopeSandbox)),
       );
       if (alreadyCovered) continue;
       const syntheticEntry: LogEntry = {
         host,
-        vm_name: rule.sandbox_id || "",
+        vm_name: scopeSandbox,
         proxy_type: rule.origin || "policy",
         rule: rule.name || rule.id || "deny",
         last_seen: "",
@@ -115,10 +191,11 @@ export function classifyTraffic(log: PolicyLog | undefined, rules: PolicyRule[],
 }
 
 /** Hosts per sandbox, so one policy action covers a whole selection. */
-export function groupBySandbox(entries: LogEntry[]): Record<string, string[]> {
+export function groupBySandbox(entries: LogEntry[], fallbackSandbox = ""): Record<string, string[]> {
   const groups: Record<string, string[]> = {};
   for (const entry of entries) {
-    const hosts = (groups[entry.vm_name] ??= []);
+    const vm = entry.vm_name || fallbackSandbox;
+    const hosts = (groups[vm] ??= []);
     if (!hosts.includes(entry.host)) hosts.push(entry.host);
   }
   return groups;

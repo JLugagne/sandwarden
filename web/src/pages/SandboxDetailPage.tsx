@@ -8,6 +8,7 @@ import { jobHub, newJobId } from "@/store/jobs";
 import { queryKeys } from "@/store/realtime";
 import { staleNames } from "@/lib/config";
 import { formatTime } from "@/lib/format";
+import { classifyTraffic, sandboxMatches } from "@/lib/traffic";
 import { StaleBadge } from "@/components/StaleBadge";
 import {
   Badge,
@@ -74,6 +75,13 @@ export function SandboxDetailPage() {
   const detail = useQuery({
     queryKey: queryKeys.sandbox(name),
     queryFn: () => api.sandbox(name),
+    enabled: name !== "",
+    retry: 0,
+  });
+
+  const traffic = useQuery({
+    queryKey: queryKeys.traffic,
+    queryFn: api.traffic,
     enabled: name !== "",
     retry: 0,
   });
@@ -194,12 +202,22 @@ export function SandboxDetailPage() {
 
   const data = detail.data;
   const sandbox = data.sandbox;
+  const pendingTraffic = classifyTraffic(
+    traffic.data
+      ? {
+          blocked_hosts: (traffic.data.blocked_hosts ?? []).filter((entry) => sandboxMatches(entry.vm_name, sandbox.name)),
+          allowed_hosts: (traffic.data.allowed_hosts ?? []).filter((entry) => sandboxMatches(entry.vm_name, sandbox.name)),
+        }
+      : undefined,
+    data.policy_rules ?? [],
+    sandbox.name,
+  ).pending.length;
   const counts: Partial<Record<TabId, number>> = {
     mounts: data.mounts?.length ?? 0,
     caches: data.caches?.length ?? 0,
     profiles: data.profiles?.length ?? 0,
     secrets: (data.secrets?.length ?? 0) + (data.custom_secrets?.length ?? 0),
-    traffic: data.policy_rules?.length ?? 0,
+    traffic: pendingTraffic,
   };
 
   return (

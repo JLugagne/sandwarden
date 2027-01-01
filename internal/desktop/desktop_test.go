@@ -540,3 +540,21 @@ func TestNotifierStatusReportsStartupFailure(t *testing.T) {
 		t.Fatal("expected authorization to fail without a backend")
 	}
 }
+
+func TestSandboxPolicyActionValidation(t *testing.T) {
+	d, _, fake := newTestDesktop(t)
+
+	_, err := d.SandboxPolicyAction("box", "bogus", []string{"a.test"})
+	if err == nil || err.Error() != "action must be allow, deny, http-allow or http-deny" {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	for _, action := range []string{"http-allow", "http-deny"} {
+		if _, err := d.SandboxPolicyAction("box", action, []string{"https://a.test/path"}); err != nil {
+			t.Fatalf("SandboxPolicyAction(%s): %v", action, err)
+		}
+	}
+	if got := len(fake.appliedActions()); got != 2 {
+		t.Fatalf("expected 2 policy actions, got %d", got)
+	}
+}

@@ -72,6 +72,7 @@ vi.mock("@/api/client", () => ({
     completeSandboxConfig: vi.fn(async () => undefined),
     exec: vi.fn(async (_name: string, _command: string, jobId: string) => ({ job_id: jobId })),
     configStaleness: vi.fn(async () => ({ stale: false, changed: [] })),
+    traffic: vi.fn(async () => ({ blocked_hosts: [], allowed_hosts: [] })),
   },
 }));
 
@@ -309,6 +310,56 @@ describe("sandbox deletion", () => {
 
     await waitFor(() => {
       expect(api.deleteSandbox).toHaveBeenCalledWith("alpha", true, false);
+    });
+  });
+
+  it("counts pending blocked hosts instead of rule count on the Traffic tab", async () => {
+    vi.mocked(api.sandbox).mockResolvedValueOnce({
+      ...detail,
+      policy_rules: [
+        {
+          id: "catch-all",
+          name: "",
+          policy_id: "",
+          scope: "local",
+          applies_to: "alpha",
+          sandbox_id: "alpha",
+          resource_type: "domain",
+          decision: "deny",
+          resources: ["**"],
+          origin: "",
+          status: "",
+          editable: true,
+        },
+        {
+          id: "r-ok",
+          name: "",
+          policy_id: "",
+          scope: "local",
+          applies_to: "alpha",
+          sandbox_id: "alpha",
+          resource_type: "domain",
+          decision: "allow",
+          resources: ["ok.test"],
+          origin: "",
+          status: "",
+          editable: true,
+        },
+      ],
+    });
+    vi.mocked(api.traffic).mockResolvedValueOnce({
+      blocked_hosts: [
+        { host: "needs-review.test", vm_name: "alpha", proxy_type: "https", rule: "default-deny", last_seen: "", since: "", count_since: 1 },
+        { host: "ok.test", vm_name: "alpha", proxy_type: "https", rule: "default-deny", last_seen: "", since: "", count_since: 1 },
+        { host: "other-box.test", vm_name: "beta", proxy_type: "https", rule: "default-deny", last_seen: "", since: "", count_since: 1 },
+      ],
+      allowed_hosts: [],
+    });
+    renderPage();
+
+    const tab = await screen.findByRole("tab", { name: /Traffic/ });
+    await waitFor(() => {
+      expect(within(tab).getByText("1")).toBeDefined();
     });
   });
 });

@@ -5,8 +5,15 @@ import { api } from "@/api/client";
 import { useApiMutation } from "@/hooks/useApiMutation";
 import { queryKeys } from "@/store/realtime";
 import { formatTime } from "@/lib/format";
-import { classifyTraffic, groupBySandbox, sandboxMatches, trafficKey } from "@/lib/traffic";
-import { Button, Checkbox, EmptyState, Panel, Select, TableWrap, TD, TH, TRow } from "@/components/ui";
+import {
+  classifyTraffic,
+  conflictingExactRules,
+  groupBySandbox,
+  isSyntheticTrafficEntry,
+  sandboxMatches,
+  trafficKey,
+} from "@/lib/traffic";
+import { Badge, Button, Checkbox, EmptyState, Panel, Select, TableWrap, TD, TH, TRow } from "@/components/ui";
 import type { LogEntry, PolicyLog, PolicyRule, ProfileView } from "@/types";
 
 type Decision = "allow" | "deny";
@@ -54,9 +61,26 @@ export function TrafficReview({
 
   const decide = useApiMutation({
     mutationFn: async ({ entries, decision }: { entries: LogEntry[]; decision: Decision }) => {
-      const groups = groupBySandbox(entries);
+      const toRemove = new Map<string, PolicyRule>();
+      for (const entry of entries) {
+        for (const rule of conflictingExactRules(rules, entry, decision, sandbox)) {
+          toRemove.set(rule.id, rule);
+        }
+      }
+      if (toRemove.size > 0) {
+        const removals = await Promise.all(
+          [...toRemove.values()].map((rule) =>
+            api.policyAction({ action: "remove-id", id: rule.id, sandbox_id: rule.sandbox_id || undefined }),
+          ),
+        );
+        const removeFailed = removals.flatMap((response) => response.results).find((result) => result.error);
+        if (removeFailed?.error) throw new Error(removeFailed.error);
+      }
+      const groups = groupBySandbox(entries, sandbox);
       const responses = await Promise.all(
-        Object.entries(groups).map(([vm, hosts]) => api.policyAction({ action: decision, resources: hosts, sandbox_id: vm })),
+        Object.entries(groups).map(([vm, hosts]) =>
+          api.policyAction({ action: decision, resources: hosts, sandbox_id: vm || undefined }),
+        ),
       );
       const failed = responses.flatMap((response) => response.results).find((result) => result.error);
       if (failed?.error) throw new Error(failed.error);
@@ -218,10 +242,22 @@ export function TrafficReview({
       </Panel>
 
       <Panel title={`Allowed (${view.allowed.length})`} bodyClassName="p-0">
-        <DecidedTable entries={view.allowed} showSandbox={showSandbox} />
+        <DecidedTable
+          entries={view.allowed}
+          showSandbox={showSandbox}
+          actionLabel="Deny"
+          busy={busy}
+          onAction={(entry) => decide.mutate({ entries: [entry], decision: "deny" })}
+        />
       </Panel>
       <Panel title={`Denied (${view.denied.length})`} bodyClassName="p-0">
-        <DecidedTable entries={view.denied} showSandbox={showSandbox} />
+        <DecidedTable
+          entries={view.denied}
+          showSandbox={showSandbox}
+          actionLabel="Allow"
+          busy={busy}
+          onAction={(entry) => decide.mutate({ entries: [entry], decision: "allow" })}
+        />
       </Panel>
     </div>
   );
@@ -238,6 +274,13 @@ function profileCovers(profile: ProfileView, entries: LogEntry[]) {
 }
 
 function SandboxCell({ name }: { name: string }) {
+  if (!name) {
+    return (
+      <TD>
+        <Badge tone="accent">global</Badge>
+      </TD>
+    );
+  }
   return (
     <TD>
       <Link to={`/sandboxes/${encodeURIComponent(name)}?tab=traffic`} className="font-mono text-xs hover:text-accent">
@@ -247,7 +290,19 @@ function SandboxCell({ name }: { name: string }) {
   );
 }
 
-function DecidedTable({ entries, showSandbox }: { entries: LogEntry[]; showSandbox: boolean }) {
+function DecidedTable({
+  entries,
+  showSandbox,
+  actionLabel,
+  busy,
+  onAction,
+}: {
+  entries: LogEntry[];
+  showSandbox: boolean;
+  actionLabel: string;
+  busy: boolean;
+  onAction: (entry: LogEntry) => void;
+}) {
   if (entries.length === 0) {
     return <EmptyState title="Nothing recorded." className="py-6" />;
   }
@@ -261,19 +316,28 @@ function DecidedTable({ entries, showSandbox }: { entries: LogEntry[]; showSandb
           <TH>Rule</TH>
           <TH>Count</TH>
           <TH>Last seen</TH>
+          <TH className="w-24" />
         </tr>
       </thead>
       <tbody>
-        {entries.map((entry) => (
-          <TRow key={trafficKey(entry)}>
-            <TD className="font-mono text-xs">{entry.host}</TD>
-            {showSandbox ? <SandboxCell name={entry.vm_name} /> : null}
-            <TD className="text-xs text-muted">{entry.proxy_type}</TD>
-            <TD className="font-mono text-xs text-muted">{entry.rule}</TD>
-            <TD className="text-xs">{entry.count_since}</TD>
-            <TD className="text-xs text-muted">{formatTime(entry.last_seen)}</TD>
-          </TRow>
-        ))}
+        {entries.map((entry) => {
+          const synthetic = isSyntheticTrafficEntry(entry);
+          return (
+            <TRow key={trafficKey(entry)}>
+              <TD className="font-mono text-xs">{entry.host}</TD>
+              {showSandbox ? <SandboxCell name={entry.vm_name} /> : null}
+              <TD className="text-xs text-muted">{entry.proxy_type}</TD>
+              <TD className="font-mono text-xs text-muted">{entry.rule}</TD>
+              <TD className="text-xs text-muted">{synthetic ? "policy" : entry.count_since}</TD>
+              <TD className="text-xs text-muted">{synthetic ? "—" : formatTime(entry.last_seen)}</TD>
+              <TD className="text-right">
+                <Button size="sm" variant="ghost" disabled={busy} onClick={() => onAction(entry)}>
+                  {actionLabel}
+                </Button>
+              </TD>
+            </TRow>
+          );
+        })}
       </tbody>
     </TableWrap>
   );

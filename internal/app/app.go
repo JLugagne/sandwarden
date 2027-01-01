@@ -30,10 +30,11 @@ type App struct {
 	Jobs        *JobBroker
 	notifier    *notifier
 	stats       *statsTracker
-	mu          sync.Mutex
-	rootCtx     context.Context
-	seenBlocked map[string]bool
-	lastLogSig  string
+	mu            sync.Mutex
+	rootCtx       context.Context
+	seenBlocked   map[string]bool
+	blockedSeeded bool
+	lastLogSig    string
 	// stopping tracks sandboxes with an in-flight stop. The stats sampler must
 	// not touch them: `sbx exec` starts a stopped sandbox, and the daemon keeps
 	// reporting a stopping sandbox as running until the stop completes, so any

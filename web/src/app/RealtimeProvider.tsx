@@ -37,13 +37,25 @@ export function RealtimeProvider({ children }: { children: React.ReactNode }) {
       if (routeJobEvent(event)) return;
       if (event.topic === "blocked") {
         const data = event.data as BlockedEvent;
+        const target = data.sandbox
+          ? `#/sandboxes/${encodeURIComponent(data.sandbox)}?tab=traffic`
+          : "#/traffic";
+        const body = data.rule ? `sandbox ${data.sandbox} · rule ${data.rule}` : `sandbox ${data.sandbox}`;
         toast.push({
           tone: "warning",
           title: `Blocked: ${data.host}`,
-          body: `sandbox ${data.sandbox} · rule ${data.rule}`,
+          body,
+          action: {
+            label: "Review traffic",
+            onClick: () => {
+              window.location.hash = target;
+            },
+          },
         });
         notifyDesktop(`Traffic blocked in ${data.sandbox}`, data.host);
         void queryClient.invalidateQueries({ queryKey: queryKeys.traffic });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.policyRules });
+        void queryClient.invalidateQueries({ queryKey: ["sandbox-policy"] });
         return;
       }
       applyEvent(queryClient, event);

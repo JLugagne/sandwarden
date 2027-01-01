@@ -29,13 +29,14 @@ export function TrafficTab({ name }: { name: string }) {
   const apply = useApiMutation({
     mutationFn: () => api.sandboxPolicyAction(name, decision, [host.trim()]),
     success: `Rule applied to ${name}`,
+    invalidate: [queryKeys.sandboxPolicy(name), queryKeys.policyRules, queryKeys.traffic],
     onSuccess: () => setHost(""),
   });
   const removeRule = useApiMutation({
     mutationFn: (rule: PolicyRule) =>
       api.policyAction({ action: "remove-id", id: rule.id, sandbox_id: rule.sandbox_id || undefined }),
     success: "Rule removed",
-    invalidate: [queryKeys.sandboxPolicy(name), queryKeys.policyRules],
+    invalidate: [queryKeys.sandboxPolicy(name), queryKeys.policyRules, queryKeys.traffic],
   });
 
 

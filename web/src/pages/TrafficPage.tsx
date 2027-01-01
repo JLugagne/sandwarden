@@ -36,7 +36,7 @@ export function TrafficPage() {
     mutationFn: (rule: PolicyRule) =>
       api.policyAction({ action: "remove-id", id: rule.id, sandbox_id: rule.sandbox_id || undefined }),
     success: "Rule removed",
-    invalidate: [queryKeys.policyRules, ["sandbox-policy"]],
+    invalidate: [queryKeys.policyRules, ["sandbox-policy"], queryKeys.traffic],
   });
 
   const log = useMemo(() => {
@@ -84,6 +84,7 @@ export function TrafficPage() {
           <TrafficReview
             log={log}
             rules={rules.data ?? []}
+            sandbox={sandboxFilter || undefined}
             onRefresh={() => void traffic.refetch()}
             refreshing={traffic.isFetching}
           />
@@ -122,6 +123,7 @@ function RulesView({
         sandbox_id: sandbox || undefined,
       }),
     success: "Policy updated",
+    invalidate: [queryKeys.policyRules, ["sandbox-policy"], queryKeys.traffic],
     onSuccess: () => setResources(""),
   });
 

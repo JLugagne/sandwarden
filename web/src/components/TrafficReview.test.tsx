@@ -103,4 +103,175 @@ describe("TrafficReview", () => {
 
     await waitFor(() => expect(api.policyAction).toHaveBeenCalledWith({ action: "deny", resources: ["c.test"], sandbox_id: "box-2" }));
   });
+
+  it("allows a denied host after removing its conflicting exact editable rule", async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter>
+          <ToastProvider>
+            <TrafficReview
+              log={{ blocked_hosts: [entry("blocked.test")], allowed_hosts: [] }}
+              rules={[
+                {
+                  id: "deny-1",
+                  name: "",
+                  policy_id: "",
+                  scope: "local",
+                  applies_to: "box",
+                  sandbox_id: "box",
+                  resource_type: "domain",
+                  decision: "deny",
+                  resources: ["blocked.test"],
+                  origin: "",
+                  status: "",
+                  editable: true,
+                },
+              ]}
+            />
+          </ToastProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    const row = screen.getByText("blocked.test").closest("tr") as HTMLTableRowElement;
+    fireEvent.click(within(row).getByRole("button", { name: "Allow" }));
+
+    await waitFor(() =>
+      expect(api.policyAction).toHaveBeenCalledWith({ action: "remove-id", id: "deny-1", sandbox_id: "box" }),
+    );
+    await waitFor(() =>
+      expect(api.policyAction).toHaveBeenCalledWith({ action: "allow", resources: ["blocked.test"], sandbox_id: "box" }),
+    );
+  });
+
+  it("denies an allowed host directly from the Allowed table", async () => {
+    renderReview();
+
+    const row = screen.getByText("seen.test").closest("tr") as HTMLTableRowElement;
+    fireEvent.click(within(row).getByRole("button", { name: "Deny" }));
+
+    await waitFor(() => expect(api.policyAction).toHaveBeenCalledWith({ action: "deny", resources: ["seen.test"], sandbox_id: "box" }));
+  });
+
+  it("labels synthetic global deny rules and allows them globally when unscoped", async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter>
+          <ToastProvider>
+            <TrafficReview
+              log={{ blocked_hosts: [], allowed_hosts: [] }}
+              rules={[
+                {
+                  id: "g-deny",
+                  name: "",
+                  policy_id: "",
+                  scope: "global",
+                  applies_to: "",
+                  resource_type: "domain",
+                  decision: "deny",
+                  resources: ["ads.test"],
+                  origin: "user",
+                  status: "",
+                  editable: true,
+                },
+              ]}
+            />
+          </ToastProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    const row = screen.getByText("ads.test").closest("tr") as HTMLTableRowElement;
+    expect(within(row).getByText("global")).toBeDefined();
+    expect(within(row).getByText("policy")).toBeDefined();
+    fireEvent.click(within(row).getByRole("button", { name: "Allow" }));
+
+    await waitFor(() =>
+      expect(api.policyAction).toHaveBeenCalledWith({ action: "remove-id", id: "g-deny", sandbox_id: undefined }),
+    );
+    await waitFor(() =>
+      expect(api.policyAction).toHaveBeenCalledWith({ action: "allow", resources: ["ads.test"], sandbox_id: undefined }),
+    );
+  });
+
+  it("scopes allow to the viewed sandbox without deleting a global deny rule", async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter>
+          <ToastProvider>
+            <TrafficReview
+              sandbox="box"
+              log={{ blocked_hosts: [], allowed_hosts: [] }}
+              rules={[
+                {
+                  id: "g-deny",
+                  name: "",
+                  policy_id: "",
+                  scope: "global",
+                  applies_to: "",
+                  resource_type: "domain",
+                  decision: "deny",
+                  resources: ["ads.test"],
+                  origin: "user",
+                  status: "",
+                  editable: true,
+                },
+              ]}
+            />
+          </ToastProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    const row = screen.getByText("ads.test").closest("tr") as HTMLTableRowElement;
+    fireEvent.click(within(row).getByRole("button", { name: "Allow" }));
+
+    await waitFor(() =>
+      expect(api.policyAction).toHaveBeenCalledWith({ action: "allow", resources: ["ads.test"], sandbox_id: "box" }),
+    );
+    expect(api.policyAction).toHaveBeenCalledTimes(1);
+  });
+
+  it("aborts the override when removing a conflicting exact rule fails", async () => {
+    vi.mocked(api.policyAction).mockResolvedValueOnce({
+      results: [{ action: "remove-id", error: "rule is protected" }],
+    });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter>
+          <ToastProvider>
+            <TrafficReview
+              log={{ blocked_hosts: [entry("blocked.test")], allowed_hosts: [] }}
+              rules={[
+                {
+                  id: "deny-1",
+                  name: "",
+                  policy_id: "",
+                  scope: "local",
+                  applies_to: "box",
+                  sandbox_id: "box",
+                  resource_type: "domain",
+                  decision: "deny",
+                  resources: ["blocked.test"],
+                  origin: "",
+                  status: "",
+                  editable: true,
+                },
+              ]}
+            />
+          </ToastProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    const row = screen.getByText("blocked.test").closest("tr") as HTMLTableRowElement;
+    fireEvent.click(within(row).getByRole("button", { name: "Allow" }));
+
+    expect(await screen.findByText("rule is protected")).toBeDefined();
+    expect(api.policyAction).toHaveBeenCalledTimes(1);
+  });
 });

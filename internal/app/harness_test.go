@@ -31,8 +31,13 @@ type fakeDaemon struct {
 	stopDelay time.Duration
 	// stopEntered receives the name of each sandbox whose stop request arrived.
 	stopEntered  chan string
-	events       []string
-	eventsServed chan struct{}
+	events         []string
+	eventsServed   chan struct{}
+	policyLog      sbx.PolicyLog
+	policyRules    []sbx.PolicyRule
+	policyErr      string
+	policyLogErr   bool
+	policyRulesErr bool
 }
 
 func (f *fakeDaemon) handler() http.HandlerFunc {
@@ -55,6 +60,26 @@ func (f *fakeDaemon) handler() http.HandlerFunc {
 			f.handleStop(w, r)
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/start"):
 			f.handleStart(w, r)
+		case r.Method == http.MethodGet && r.URL.Path == "/policy/network/log":
+			f.mu.Lock()
+			fail := f.policyLogErr
+			log := f.policyLog
+			f.mu.Unlock()
+			if fail {
+				http.Error(w, "log unavailable", http.StatusInternalServerError)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(log)
+		case r.Method == http.MethodGet && r.URL.Path == "/policy/network/rules":
+			f.mu.Lock()
+			fail := f.policyRulesErr
+			rules := f.policyRules
+			f.mu.Unlock()
+			if fail {
+				http.Error(w, "rules unavailable", http.StatusInternalServerError)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"rules": rules})
 		case r.Method == http.MethodPost && r.URL.Path == "/policy/network/rules":
 			f.handlePolicy(w, r)
 		default:
@@ -76,6 +101,15 @@ func (f *fakeDaemon) handlePolicy(w http.ResponseWriter, r *http.Request) {
 	results := make([]map[string]any, 0, len(body.Actions))
 	for _, action := range body.Actions {
 		f.actions = append(f.actions, action)
+		if f.policyErr != "" {
+			results = append(results, map[string]any{
+				"action":     action.Action,
+				"resources":  action.Resources,
+				"sandbox_id": action.SandboxID,
+				"error":      f.policyErr,
+			})
+			continue
+		}
 		if action.Action == "remove-id" {
 			results = append(results, f.removeRule(action))
 			continue
