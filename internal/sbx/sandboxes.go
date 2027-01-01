@@ -45,67 +45,17 @@ func (c *Client) StopSandbox(ctx context.Context, name string) error {
 	return c.doJSON(ctx, http.MethodPost, "/sandbox/"+url.PathEscape(name)+"/stop", nil, nil)
 }
 
-// AddMount bind-mounts hostPath inside the sandbox at the same path.
 // MountFolder bind-mounts hostPath inside the sandbox at the same path using
-// the sbx CLI. The daemon's REST mounts endpoint only allow-lists the path; the
-// actual bind is performed by `sbx mount`. The sandbox must be running.
+// the sbx CLI. Since sbx v0.54+, mounts persist across stop/start.
 func (c *Client) MountFolder(ctx context.Context, sandbox, hostPath string, readOnly bool) error {
-	defer forgetInspect(ctx, sandbox)
-	spec := hostPath
-	if readOnly {
-		// HOST:ro would parse as HOST:CTR_TARGET; the empty target selects the
-		// same-path form, so read-only is HOST::ro.
-		spec += "::ro"
-	}
-	_, err := c.runCLI(ctx, nil, nil, "mount", sandbox, spec)
-	return err
+	return c.MountFolderAt(ctx, sandbox, hostPath, "", readOnly)
 }
 
-// RemoveMount revokes a previously allowed host path.
-// UnmountFolder revokes a previously mounted host path and removes its bind
-// using the sbx CLI.
-// UnmountFolder revokes a mounted host path: it removes the bind and the
-// allow-list entry via `sbx umount`. If that fails (for example a stale
-// allow-list entry left by an older allow-list-only call, which `sbx umount`
-// cannot match after resolving symlinks), it falls back to removing the exact
-// host path from the allow-list over REST.
-// UnmountFolder revokes a mounted host path: it removes the bind and the
-// allow-list entry via `sbx umount`. If that fails it tries two fallbacks, since
-// runtime mounts are lost across a sandbox restart while the entry lingers:
-//  1. remove the exact allow-list entry over REST;
-//  2. re-create the bind with `sbx mount`, then revoke it, which clears a stale
-//     entry whose bind disappeared on restart.
-//
-// UnmountFolder revokes a mounted host path: it removes the bind and the
-// allow-list entry via `sbx umount`. Runtime mounts are lost across a sandbox
-// restart while the entry lingers, which leaves the daemon claiming the path is
-// "already mounted" while `umount` reports it "not bound". The fallbacks break
-// that deadlock:
-//  1. remove the exact allow-list entry over REST;
-//  2. re-create the bind with `sbx mount` using the entry's own read-only mode,
-//     then revoke it.
-func (c *Client) UnmountFolder(ctx context.Context, sandbox, hostPath string, readOnly bool) error {
-	defer forgetInspect(ctx, sandbox)
-	_, umountErr := c.runCLI(ctx, nil, nil, "umount", sandbox, hostPath)
-	if umountErr == nil {
-		return nil
-	}
-
-	body := map[string]string{"host_path": hostPath}
-	if err := c.doJSON(ctx, http.MethodDelete, "/sandbox/"+url.PathEscape(sandbox)+"/mounts", body, nil); err == nil {
-		return nil
-	}
-
-	remountSpec := hostPath
-	if readOnly {
-		remountSpec += "::ro"
-	}
-	if _, err := c.runCLI(ctx, nil, nil, "mount", sandbox, remountSpec); err == nil {
-		if _, err := c.runCLI(ctx, nil, nil, "umount", sandbox, hostPath); err == nil {
-			return nil
-		}
-	}
-	return umountErr
+// UnmountFolder revokes a mounted host path via `sbx umount`. Since sbx
+// v0.54+, this works on both running and stopped sandboxes and removes the
+// saved mount so it is not restored on next start.
+func (c *Client) UnmountFolder(ctx context.Context, sandbox, hostPath string, _ bool) error {
+	return c.UnmountFolderAt(ctx, sandbox, hostPath, "")
 }
 
 // Mounts returns the sandbox's runtime mounts by parsing `sbx inspect --json`.
@@ -123,7 +73,8 @@ func (c *Client) Mounts(ctx context.Context, sandbox string) ([]MountInfo, error
 }
 
 // MountFolderAt bind-mounts hostPath inside the sandbox at target. An empty
-// target uses the same-path convention. The sandbox must be running.
+// target uses the same-path convention. Since sbx v0.54+, mounts persist
+// across stop/start.
 func (c *Client) MountFolderAt(ctx context.Context, sandbox, hostPath, target string, readOnly bool) error {
 	defer forgetInspect(ctx, sandbox)
 	spec := hostPath
@@ -141,32 +92,17 @@ func (c *Client) MountFolderAt(ctx context.Context, sandbox, hostPath, target st
 	return err
 }
 
-// UnmountFolderAt revokes a bind mount created by MountFolderAt. If the direct
-// umount fails it falls back to removing the allow-list entry over REST, then
-// to re-creating and revoking the bind (matching UnmountFolder's deadlock
-// breaking).
+// UnmountFolderAt revokes a bind mount created by MountFolderAt via `sbx umount`.
+// Since sbx v0.54+, this works on both running and stopped sandboxes and
+// removes the saved mount directly.
 func (c *Client) UnmountFolderAt(ctx context.Context, sandbox, hostPath, target string) error {
 	defer forgetInspect(ctx, sandbox)
 	spec := hostPath
 	if target != "" {
 		spec += ":" + target
 	}
-	_, umountErr := c.runCLI(ctx, nil, nil, "umount", sandbox, spec)
-	if umountErr == nil {
-		return nil
-	}
-
-	body := map[string]string{"host_path": hostPath}
-	if err := c.doJSON(ctx, http.MethodDelete, "/sandbox/"+url.PathEscape(sandbox)+"/mounts", body, nil); err == nil {
-		return nil
-	}
-
-	if _, err := c.runCLI(ctx, nil, nil, "mount", sandbox, spec); err == nil {
-		if _, err := c.runCLI(ctx, nil, nil, "umount", sandbox, spec); err == nil {
-			return nil
-		}
-	}
-	return umountErr
+	_, err := c.runCLI(ctx, nil, nil, "umount", sandbox, spec)
+	return err
 }
 
 // MkdirAll creates a directory tree inside a running sandbox. It prepares

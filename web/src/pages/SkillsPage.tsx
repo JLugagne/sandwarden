@@ -1,10 +1,9 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { useSearchParams } from "react-router-dom";
 import { api } from "@/api/client";
 import { useApiMutation } from "@/hooks/useApiMutation";
 import { queryKeys } from "@/store/realtime";
-import { cn } from "@/lib/cn";
+import { useToasts } from "@/components/Toaster";
 import {
   Badge,
   Button,
@@ -13,6 +12,7 @@ import {
   EmptyState,
   Field,
   IconPlus,
+  IconRefresh,
   Input,
   Modal,
   PageHeader,
@@ -23,341 +23,330 @@ import {
   TH,
   TRow,
 } from "@/components/ui";
-import type { SkillItem, SkillStore, SkillStoreInput } from "@/types";
-
-const EMPTY_STORE: SkillStoreInput = { name: "", description: "", url: "", ref: "", auth: "" };
+import type { NativeSkill } from "@/types";
 
 export function SkillsPage() {
-  const stores = useQuery({ queryKey: queryKeys.skillStores, queryFn: api.skillStores });
-  const items = useQuery({ queryKey: queryKeys.skillItems, queryFn: () => api.skillItems() });
-  const [editing, setEditing] = useState<{ mode: "create" } | { mode: "edit"; store: SkillStore } | null>(
-    null,
-  );
-  const [deleting, setDeleting] = useState<SkillStore | null>(null);
-  const [searchParams, setSearchParams] = useSearchParams();
-  const [highlight, setHighlight] = useState<{ store: string; name: string } | null>(null);
+  const skills = useQuery({ queryKey: queryKeys.skills, queryFn: api.skills });
+  const toast = useToasts();
+  const [adding, setAdding] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [importOutput, setImportOutput] = useState<string | null>(null);
+  const [removing, setRemoving] = useState<NativeSkill | null>(null);
 
-  const create = useApiMutation({
-    mutationFn: (body: SkillStoreInput) => api.createSkillStore(body),
-    success: (store) => (store.error ? undefined : `Store ${store.name} added`),
-    onSuccess: () => setEditing(null),
+  const add = useApiMutation({
+    mutationFn: ({ repo, names, force }: { repo: string; names: string[]; force: boolean }) =>
+      api.addSkills(repo, names, force),
+    success: "Skills installed",
+    invalidate: [queryKeys.skills],
+    onSuccess: () => setAdding(false),
+  });
+  const importSkills = useApiMutation({
+    mutationFn: ({ dryRun, force }: { dryRun: boolean; force: boolean }) => api.importSkills(dryRun, force),
+    success: (_output, variables) => (variables.dryRun ? "Dry run complete" : "Skills imported"),
+    invalidate: [queryKeys.skills],
+    onSuccess: (output) => setImportOutput(output || "No output."),
   });
   const update = useApiMutation({
-    mutationFn: ({ slug, body }: { slug: string; body: SkillStoreInput }) => api.updateSkillStore(slug, body),
-    success: (store) => (store.error ? undefined : `Store ${store.name} updated`),
-    onSuccess: () => setEditing(null),
+    mutationFn: (names: string[]) => api.updateSkills(names),
+    success: (_result, names) => (names.length === 0 ? "All skills updated" : `Updated ${names.join(", ")}`),
+    invalidate: [queryKeys.skills],
   });
   const remove = useApiMutation({
-    mutationFn: (slug: string) => api.deleteSkillStore(slug),
-    success: "Store deleted",
-    onSuccess: () => setDeleting(null),
-  });
-  const refresh = useApiMutation({
-    mutationFn: (slug: string) => api.refreshSkillStore(slug),
-    success: (store) => (store.error ? undefined : `Store ${store.name} refreshed`),
+    mutationFn: (names: string[]) => api.removeSkills(names),
+    success: (_result, names) => `Removed ${names.join(", ")}`,
+    invalidate: [queryKeys.skills],
+    onSuccess: () => setRemoving(null),
   });
 
-  const rows = stores.data ?? [];
-  const catalog = items.data ?? [];
-
-  // Deep link from the global search overlay: `/skills?store=<slug>&item=<name>`
-  // briefly highlights the item and scrolls its store panel into view.
-  useEffect(() => {
-    const store = searchParams.get("store");
-    const raw = searchParams.get("item");
-    if (!raw) return;
-    setHighlight({ store: store ?? "", name: raw });
-    setSearchParams(
-      (current) => {
-        const next = new URLSearchParams(current);
-        next.delete("store");
-        next.delete("item");
-        return next;
-      },
-      { replace: true },
-    );
-  }, [searchParams, setSearchParams]);
-
-  useEffect(() => {
-    if (highlight === null || catalog.length === 0) return;
-    const item = catalog.find((entry) => entry.name === highlight.name && entry.store === highlight.store);
-    if (!item) return;
-    document.getElementById(`skill-store-${item.store}`)?.scrollIntoView({ behavior: "smooth", block: "start" });
-    const timer = window.setTimeout(() => setHighlight(null), 2500);
-    return () => window.clearTimeout(timer);
-  }, [highlight, catalog]);
+  const rows = skills.data ?? [];
 
   return (
     <>
       <PageHeader
         title="Skills"
-        subtitle="Git stores in the Anthropic plugin format. Skills and commands are picked per profile and mounted read-only at ~/.agents in each sandbox."
+        subtitle="Global skills managed via sbx skills and shared across sandboxes according to each sandbox's skills mode."
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="ghost"
+              loading={update.isPending && (update.variables?.length ?? 0) === 0}
+              disabled={rows.length === 0}
+              onClick={() => update.mutate([])}
+            >
+              <IconRefresh /> Update all
+            </Button>
+            <Button
+              variant="ghost"
+              onClick={() => {
+                setImportOutput(null);
+                setImporting(true);
+              }}
+            >
+              Import local
+            </Button>
+            <Button variant="primary" onClick={() => setAdding(true)}>
+              <IconPlus /> Add skills
+            </Button>
+          </div>
+        }
       />
 
-      <div className="flex flex-col gap-4">
-        <Panel
-          title="Skill stores"
-          description="Each store is cloned into the app data directory and refreshed on demand. Plugin manifests are read when present, otherwise skills/ and commands/ directories are scanned."
-          actions={
-            <Button variant="primary" onClick={() => setEditing({ mode: "create" })}>
-              <IconPlus /> Add store
-            </Button>
-          }
-        >
-          {stores.isLoading ? (
-            <div className="flex justify-center py-6">
-              <Spinner />
-            </div>
-          ) : rows.length === 0 ? (
-            <EmptyState
-              title="No skill store yet"
-              description="Add a git repository in the Anthropic plugin format, then pick its skills and commands from a profile or a sandbox."
-              action={
-                <Button variant="primary" onClick={() => setEditing({ mode: "create" })}>
-                  <IconPlus /> Add store
-                </Button>
-              }
-            />
-          ) : (
-            <p className="text-sm text-muted">
-              {rows.length} store(s), {catalog.length} item(s) discovered.
-            </p>
-          )}
-        </Panel>
-
-        {rows.map((store) => (
-          <div key={store.slug} id={`skill-store-${store.slug}`}>
-            <StorePanel
-              store={store}
-              items={catalog.filter((item) => item.store === store.slug)}
-              highlight={highlight}
-              refreshing={refresh.isPending && refresh.variables === store.slug}
-              onRefresh={() => refresh.mutate(store.slug)}
-              onEdit={() => setEditing({ mode: "edit", store })}
-              onDelete={() => setDeleting(store)}
-            />
+      <Panel
+        title="Installed skills"
+        description={rows.length > 0 ? `${rows.length} skill(s) installed in the global sbx skills store.` : undefined}
+        bodyClassName="p-0"
+      >
+        {skills.isLoading ? (
+          <div className="flex justify-center p-6">
+            <Spinner />
           </div>
-        ))}
-      </div>
+        ) : skills.error ? (
+          <p className="p-4 text-sm text-danger">
+            {skills.error instanceof Error ? skills.error.message : String(skills.error)}
+          </p>
+        ) : rows.length === 0 ? (
+          <EmptyState
+            title="No skills installed"
+            description="Install skills from a git repository or GitHub owner/repo shorthand, or import them from local coding agent directories."
+            action={
+              <div className="flex flex-wrap justify-center gap-2">
+                <Button
+                  variant="ghost"
+                  onClick={() => {
+                    setImportOutput(null);
+                    setImporting(true);
+                  }}
+                >
+                  Import local
+                </Button>
+                <Button variant="primary" onClick={() => setAdding(true)}>
+                  <IconPlus /> Add skills
+                </Button>
+              </div>
+            }
+            className="rounded-none border-0"
+          />
+        ) : (
+          <TableWrap className="border-0">
+            <thead>
+              <tr>
+                <TH>Name</TH>
+                <TH>Description</TH>
+                <TH>Source</TH>
+                <TH className="w-36" />
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((skill) => {
+                const updatingOne =
+                  update.isPending &&
+                  update.variables?.length === 1 &&
+                  update.variables[0] === skill.name;
+                return (
+                  <TRow key={skill.name}>
+                    <TD className="font-medium">
+                      <span className="inline-flex items-center gap-2">
+                        {skill.name}
+                        {skill.path ? (
+                          <span title={skill.path}>
+                            <Badge tone="neutral">local</Badge>
+                          </span>
+                        ) : null}
+                      </span>
+                    </TD>
+                    <TD className="text-muted">{skill.description || "—"}</TD>
+                    <TD className="font-mono text-xs text-muted">{skill.source || "—"}</TD>
+                    <TD className="text-right">
+                      <span className="inline-flex gap-1">
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          loading={updatingOne}
+                          onClick={() => update.mutate([skill.name])}
+                        >
+                          Update
+                        </Button>
+                        <Button size="sm" variant="ghost" onClick={() => setRemoving(skill)}>
+                          <span className="text-danger">Remove</span>
+                        </Button>
+                      </span>
+                    </TD>
+                  </TRow>
+                );
+              })}
+            </tbody>
+          </TableWrap>
+        )}
+      </Panel>
 
-      <StoreDialog
-        open={editing !== null}
-        store={editing?.mode === "edit" ? editing.store : null}
-        busy={create.isPending || update.isPending}
-        onClose={() => setEditing(null)}
-        onSubmit={(body) => {
-          if (editing?.mode === "edit") update.mutate({ slug: editing.store.slug, body });
-          else create.mutate(body);
+      <AddSkillsDialog
+        open={adding}
+        busy={add.isPending}
+        onClose={() => setAdding(false)}
+        onSubmit={(repo, names, force) => {
+          if (!repo.trim()) {
+            toast.push({ tone: "warning", title: "Repository required" });
+            return;
+          }
+          add.mutate({ repo: repo.trim(), names, force });
         }}
       />
 
+      <ImportSkillsDialog
+        open={importing}
+        busy={importSkills.isPending}
+        output={importOutput}
+        onClose={() => setImporting(false)}
+        onRun={(dryRun, force) => importSkills.mutate({ dryRun, force })}
+      />
+
       <ConfirmDialog
-        open={deleting !== null}
-        title={`Delete store ${deleting?.name ?? ""}?`}
-        body="Its catalog, the profile and sandbox selections pointing at it, and its checkout are removed. Running sandboxes unmount the items."
-        confirmLabel="Delete"
+        open={removing !== null}
+        title={`Remove skill ${removing?.name ?? ""}?`}
+        body="Removes the skill from the global sbx skills store."
+        confirmLabel="Remove"
         busy={remove.isPending}
-        onConfirm={() => deleting && remove.mutate(deleting.slug)}
-        onClose={() => setDeleting(null)}
+        onConfirm={() => removing && remove.mutate([removing.name])}
+        onClose={() => setRemoving(null)}
       />
     </>
   );
 }
 
-function StorePanel({
-  store,
-  items,
-  highlight,
-  refreshing,
-  onRefresh,
-  onEdit,
-  onDelete,
-}: {
-  store: SkillStore;
-  items: SkillItem[];
-  highlight: { store: string; name: string } | null;
-  refreshing: boolean;
-  onRefresh: () => void;
-  onEdit: () => void;
-  onDelete: () => void;
-}) {
-  const skills = items.filter((item) => item.kind === "skill").length;
-  const commands = items.filter((item) => item.kind === "command").length;
-
-  return (
-    <Panel
-      title={
-        <span className="flex flex-wrap items-center gap-2">
-          {store.name}
-          {store.error ? <Badge tone="danger">sync failed</Badge> : null}
-          {store.auth === "ssh" ? <Badge tone="success">ssh</Badge> : null}
-          {store.ref ? <Badge tone="accent">{store.ref}</Badge> : null}
-        </span>
-      }
-      description={store.description || undefined}
-      actions={
-        <>
-          <Button size="sm" variant="ghost" loading={refreshing} onClick={onRefresh}>
-            Refresh
-          </Button>
-          <Button size="sm" variant="ghost" onClick={onEdit}>
-            Edit
-          </Button>
-          <Button size="sm" variant="ghost" onClick={onDelete}>
-            <span className="text-danger">Delete</span>
-          </Button>
-        </>
-      }
-      bodyClassName="p-0"
-    >
-      <div className="flex flex-col gap-1 border-b border-border p-4 text-xs text-muted">
-        <span className="font-mono">{store.url}</span>
-        <span>
-          {store.synced_at ? `Synced ${store.synced_at}` : "Never synced"} · {skills} skill(s),{" "}
-          {commands} command(s)
-        </span>
-        {store.error ? <span className="text-danger">{store.error}</span> : null}
-      </div>
-
-      {items.length === 0 ? (
-        <p className="p-4 text-sm text-muted">
-          No skill or command discovered. Check the repository layout, then Refresh.
-        </p>
-      ) : (
-        <TableWrap className="border-0">
-          <thead>
-            <tr>
-              <TH>Kind</TH>
-              <TH>Name</TH>
-              <TH>Plugin</TH>
-              <TH>Description</TH>
-            </tr>
-          </thead>
-          <tbody>
-            {items.map((item) => (
-              <TRow
-                key={`${item.store}:${item.kind}:${item.name}`}
-                className={cn(
-                  highlight !== null && item.store === highlight.store && item.name === highlight.name && "bg-accent-soft",
-                )}
-              >
-                <TD>
-                  <KindBadge kind={item.kind} />
-                </TD>
-                <TD className="font-medium">{item.name}</TD>
-                <TD className="text-muted">{item.plugin || "—"}</TD>
-                <TD className="text-muted">{item.description || "—"}</TD>
-              </TRow>
-            ))}
-          </tbody>
-        </TableWrap>
-      )}
-    </Panel>
-  );
-}
-
-export function KindBadge({ kind }: { kind: string }) {
-  return kind === "command" ? <Badge tone="accent">command</Badge> : <Badge>skill</Badge>;
-}
-
-function StoreDialog({
+function AddSkillsDialog({
   open,
-  store,
   busy,
   onSubmit,
   onClose,
 }: {
   open: boolean;
-  store: SkillStore | null;
   busy: boolean;
-  onSubmit: (body: SkillStoreInput) => void;
+  onSubmit: (repo: string, names: string[], force: boolean) => void;
   onClose: () => void;
 }) {
-  const [input, setInput] = useState<SkillStoreInput>(EMPTY_STORE);
-  const [loadedSlug, setLoadedSlug] = useState<string | "new" | null>(null);
+  const [repo, setRepo] = useState("");
+  const [namesRaw, setNamesRaw] = useState("");
+  const [force, setForce] = useState(false);
+  const [wasOpen, setWasOpen] = useState(false);
 
-  const target = store ? store.slug : ("new" as const);
-  if (!open && loadedSlug !== null) {
-    setLoadedSlug(null);
+  if (open && !wasOpen) {
+    setWasOpen(true);
+    setRepo("");
+    setNamesRaw("");
+    setForce(false);
   }
-  if (open && loadedSlug !== target) {
-    setLoadedSlug(target);
-    setInput(
-      store
-        ? {
-            name: store.name,
-            description: store.description,
-            url: store.url,
-            ref: store.ref,
-            auth: store.auth,
-          }
-        : EMPTY_STORE,
-    );
+  if (!open && wasOpen) {
+    setWasOpen(false);
   }
 
-  function update<K extends keyof SkillStoreInput>(key: K, value: SkillStoreInput[K]) {
-    setInput((current) => ({ ...current, [key]: value }));
-  }
-
-  const valid = input.name.trim() !== "" && input.url.trim() !== "";
+  const names = namesRaw
+    .split(/[,\s]+/)
+    .map((entry) => entry.trim())
+    .filter(Boolean);
 
   return (
     <Modal
       open={open}
       onClose={onClose}
-      title={store ? `Edit store ${store.name}` : "Add a skill store"}
-      description="A git repository using the Anthropic plugin format: either a marketplace with plugins, or plain skills/ and commands/ directories. HTTPS URLs may embed credentials; SSH URLs need the ~/.ssh option below."
+      title="Add skills"
+      description="Install skills from a git repository URL or GitHub owner/repo shorthand using sbx skills add."
       size="md"
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>
             Cancel
           </Button>
-          <Button variant="primary" disabled={!valid} loading={busy} onClick={() => onSubmit(input)}>
-            {store ? "Save" : "Add"}
+          <Button
+            variant="primary"
+            disabled={!repo.trim()}
+            loading={busy}
+            onClick={() => onSubmit(repo, names, force)}
+          >
+            Install
           </Button>
         </>
       }
     >
       <div className="flex flex-col gap-4">
-        <div className="grid gap-3 sm:grid-cols-2">
-          <Field label="Name">
-            <Input
-              value={input.name}
-              onChange={(event) => update("name", event.target.value)}
-              placeholder="anthropics"
-            />
-          </Field>
-          <Field label="Description">
-            <Input
-              value={input.description}
-              onChange={(event) => update("description", event.target.value)}
-              placeholder="What this store provides"
-            />
-          </Field>
-        </div>
-        <Field label="Git URL">
+        <Field label="Repository" hint="Git URL or GitHub owner/repo shorthand (e.g. anthropics/skills).">
           <Input
-            value={input.url}
-            onChange={(event) => update("url", event.target.value)}
-            placeholder="https://github.com/anthropics/skills"
+            value={repo}
+            onChange={(event) => setRepo(event.target.value)}
+            placeholder="owner/repo or https://github.com/owner/repo"
             className="font-mono text-xs"
           />
         </Field>
-        <Field label="Branch or tag" hint="Leave empty to follow the default branch.">
+        <Field label="Skill names (optional)" hint="Comma- or space-separated names to install. Leave empty for all.">
           <Input
-            value={input.ref}
-            onChange={(event) => update("ref", event.target.value)}
-            placeholder="main"
+            value={namesRaw}
+            onChange={(event) => setNamesRaw(event.target.value)}
+            placeholder="skill-one, skill-two"
             className="font-mono text-xs"
           />
         </Field>
         <CheckboxField
-          label="authenticate with ~/.ssh keys"
-          hint="Uses your ssh-agent or the default private keys of ~/.ssh, with host keys verified against known_hosts. Needed for private marketplaces over SSH."
-          checked={input.auth === "ssh"}
-          onChange={(value) => update("auth", value ? "ssh" : "")}
+          label="Force overwrite"
+          hint="Replace existing skills with the same name."
+          checked={force}
+          onChange={setForce}
         />
+      </div>
+    </Modal>
+  );
+}
+
+function ImportSkillsDialog({
+  open,
+  busy,
+  output,
+  onRun,
+  onClose,
+}: {
+  open: boolean;
+  busy: boolean;
+  output: string | null;
+  onRun: (dryRun: boolean, force: boolean) => void;
+  onClose: () => void;
+}) {
+  const [dryRun, setDryRun] = useState(true);
+  const [force, setForce] = useState(false);
+
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      title="Import local skills"
+      description="Import skills discovered in supported local coding agent directories via sbx skills import."
+      size="md"
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>
+            Close
+          </Button>
+          <Button variant="primary" loading={busy} onClick={() => onRun(dryRun, force)}>
+            {dryRun ? "Preview import" : "Import"}
+          </Button>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-4">
+        <CheckboxField
+          label="Dry run"
+          hint="Preview which skills would be imported without changing the store."
+          checked={dryRun}
+          onChange={setDryRun}
+        />
+        <CheckboxField
+          label="Force overwrite"
+          hint="Replace existing skills with the same name."
+          checked={force}
+          onChange={setForce}
+        />
+        {output !== null ? (
+          <pre className="max-h-60 overflow-auto rounded-sm border border-border bg-canvas p-3 font-mono text-xs whitespace-pre-wrap">
+            {output}
+          </pre>
+        ) : null}
       </div>
     </Modal>
   );

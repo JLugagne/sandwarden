@@ -104,39 +104,29 @@ func TestMountFolderSurfacesCLIError(t *testing.T) {
 	}
 }
 
-func TestUnmountFolderBreaksStaleDeadlock(t *testing.T) {
+func TestUnmountFolderSurfacesCLIError(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "args.log")
-	mark := filepath.Join(dir, "mounted")
+	bin := filepath.Join(dir, "sbx")
 	script := "#!/bin/sh\n" +
 		"printf '%s\\n' \"$*\" >> \"$SBX_STUB_LOG\"\n" +
-		"if [ \"$1\" = umount ] && [ ! -f \"$SBX_STUB_MARK\" ]; then echo 'not bound' 1>&2; exit 1; fi\n" +
-		"if [ \"$1\" = mount ]; then : > \"$SBX_STUB_MARK\"; fi\n" +
-		"exit 0\n"
-	bin := filepath.Join(dir, "sbx")
+		"echo 'mount not found' 1>&2\n" +
+		"exit 1\n"
 	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
 		t.Fatalf("write stub: %v", err)
 	}
 	t.Setenv(envBinary, bin)
 	t.Setenv("SBX_STUB_LOG", logPath)
-	t.Setenv("SBX_STUB_MARK", mark)
 
-	// The socket path does not exist, so the REST fallback fails and the
-	// re-mount fallback must recover.
 	err := New(filepath.Join(dir, "missing.sock")).UnmountFolder(context.Background(), "box", "/data/ro", true)
-	if err != nil {
-		t.Fatalf("expected the deadlock to be broken, got %v", err)
+	if err == nil || !strings.Contains(err.Error(), "mount not found") {
+		t.Fatalf("expected direct CLI error without fallback, got %v", err)
 	}
 
-	want := []string{"umount box /data/ro", "mount box /data/ro::ro", "umount box /data/ro"}
+	want := []string{"umount box /data/ro"}
 	got := stubCalls(t, logPath)
-	if len(got) != len(want) {
-		t.Fatalf("expected calls %v, got %v", want, got)
-	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("call %d: want %q, got %q", i, want[i], got[i])
-		}
+	if len(got) != len(want) || got[0] != want[0] {
+		t.Fatalf("expected only %v, got %v", want, got)
 	}
 }
 

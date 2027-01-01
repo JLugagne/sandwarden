@@ -248,7 +248,6 @@ func (a *App) ApplyProfile(ctx context.Context, name, slug string) error {
 		if err := a.applyProfileToTarget(ctx, p, name); err != nil {
 			return err
 		}
-		a.reconcileSandboxSkills(ctx, name)
 		a.ReapplyCaches(ctx, name)
 		a.syncProfileMounts(ctx, name, nil)
 		a.Notify(TopicProfiles)
@@ -276,7 +275,6 @@ func (a *App) UnapplyProfile(ctx context.Context, name, slug string) error {
 		if err := a.unapplyProfileFromTarget(ctx, p, name); err != nil {
 			return err
 		}
-		a.reconcileSandboxSkills(ctx, name)
 		a.ReapplyCaches(ctx, name)
 		a.syncProfileMounts(ctx, name, p.App.Mounts)
 		a.Notify(TopicProfiles)

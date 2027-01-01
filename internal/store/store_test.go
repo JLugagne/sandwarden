@@ -17,36 +17,6 @@ func openTest(t *testing.T) *Store {
 	return st
 }
 
-func TestSkillCatalogConverges(t *testing.T) {
-	ctx := context.Background()
-	st := openTest(t)
-	items := []SkillItem{
-		{Store: "alpha", Kind: "skill", Name: "pdf", Description: "read pdf", RelPath: "skills/pdf"},
-		{Store: "alpha", Kind: "command", Name: "review", RelPath: "commands/review.md"},
-	}
-	if err := st.ReplaceSkillItems(ctx, "alpha", items); err != nil {
-		t.Fatalf("ReplaceSkillItems: %v", err)
-	}
-	got, err := st.ListSkillItems(ctx, "alpha")
-	if err != nil || len(got) != 2 {
-		t.Fatalf("ListSkillItems = %v, %v", got, err)
-	}
-	if err := st.ReplaceSkillItems(ctx, "alpha", items[:1]); err != nil {
-		t.Fatal(err)
-	}
-	got, _ = st.ListSkillItems(ctx, "alpha")
-	if len(got) != 1 || got[0].Name != "pdf" {
-		t.Fatalf("convergence failed: %+v", got)
-	}
-	if err := st.ReplaceSkillItems(ctx, "alpha", []SkillItem{{Store: "alpha", Kind: "skill", Name: "pdf", Description: "updated"}}); err != nil {
-		t.Fatal(err)
-	}
-	got, _ = st.ListSkillItems(ctx, "alpha")
-	if got[0].Description != "updated" {
-		t.Fatalf("upsert failed: %+v", got[0])
-	}
-}
-
 func TestKitCatalogAndFingerprint(t *testing.T) {
 	ctx := context.Background()
 	st := openTest(t)
@@ -144,12 +114,12 @@ func TestOpenDropsLegacySchemaDespiteForeignKeys(t *testing.T) {
 	}
 	defer func() { _ = st.Close() }()
 
-	if err := st.ReplaceSkillItems(ctx, "acme", []SkillItem{{Store: "acme", Kind: "skill", Name: "deploy", RelPath: "skills/deploy"}}); err != nil {
+	if err := st.ReplaceKitItems(ctx, "kits", []KitItem{{Store: "kits", Kind: "mixin", Name: "go-lint", RelPath: "go-lint"}}); err != nil {
 		t.Fatalf("new schema unusable after legacy drop: %v", err)
 	}
-	items, err := st.ListSkillItems(ctx, "acme")
+	items, err := st.ListKitItems(ctx, "kits")
 	if err != nil || len(items) != 1 {
-		t.Fatalf("ListSkillItems = %+v, %v", items, err)
+		t.Fatalf("ListKitItems = %+v, %v", items, err)
 	}
 }
 

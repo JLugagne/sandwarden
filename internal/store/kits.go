@@ -101,3 +101,12 @@ func (s *Store) GetKitItem(ctx context.Context, storeSlug, name string) (KitItem
 	}
 	return item, nil
 }
+
+// DeleteStoreCatalog drops every catalog row belonging to one store.
+func (s *Store) DeleteStoreCatalog(ctx context.Context, kind, storeSlug string) error {
+	if kind != "kit" {
+		return nil
+	}
+	_, err := s.db.ExecContext(ctx, `DELETE FROM kit_items WHERE store = ?`, storeSlug)
+	return err
+}

@@ -12,80 +12,6 @@ import (
 	"github.com/go-git/go-git/v5/plumbing/object"
 )
 
-// newSkillSourceRepo builds a local repository holding one skill, so the
-// checkout path can be exercised offline.
-func newSkillSourceRepo(t *testing.T, name, description string) string {
-	t.Helper()
-	dir := t.TempDir()
-	repo, err := git.PlainInit(dir, false)
-	if err != nil {
-		t.Fatalf("init repo: %v", err)
-	}
-	skillDir := filepath.Join(dir, "skills", name)
-	if err := os.MkdirAll(skillDir, 0o755); err != nil {
-		t.Fatalf("mkdir skill: %v", err)
-	}
-	meta := "---\ndescription: " + description + "\n---\n"
-	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte(meta), 0o644); err != nil {
-		t.Fatalf("write skill: %v", err)
-	}
-	worktree, err := repo.Worktree()
-	if err != nil {
-		t.Fatalf("worktree: %v", err)
-	}
-	if _, err := worktree.Add("."); err != nil {
-		t.Fatalf("add: %v", err)
-	}
-	if _, err := worktree.Commit("seed", &git.CommitOptions{
-		Author: &object.Signature{Name: "Test", Email: "test@example.com", When: time.Now()},
-	}); err != nil {
-		t.Fatalf("commit: %v", err)
-	}
-	return dir
-}
-
-func TestStartRepopulatesCatalogsFromFiles(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	a, _ := newTestApp(t)
-	t.Setenv("XDG_DATA_HOME", t.TempDir())
-
-	src := newSkillSourceRepo(t, "pdf", "Fill in PDF forms.")
-	reg, err := a.Fleet.CreateStore(fleet.StoreReg{Kind: fleet.StoreSkills, Name: "acme", URL: "file://" + src})
-	if err != nil {
-		t.Fatalf("create store: %v", err)
-	}
-
-	events, unsubscribe := a.Hub.Subscribe()
-	defer unsubscribe()
-
-	a.Start(ctx)
-	waitForTopic(t, events, TopicSkills)
-
-	items, err := a.Store.ListSkillItems(ctx, reg.Slug)
-	if err != nil {
-		t.Fatalf("list skill items: %v", err)
-	}
-	if len(items) != 1 || items[0].Name != "pdf" || items[0].Description != "Fill in PDF forms." {
-		t.Fatalf("catalog not repopulated: %+v", items)
-	}
-	states, err := a.Store.StoreStates(ctx, string(fleet.StoreSkills))
-	if err != nil {
-		t.Fatalf("store states: %v", err)
-	}
-	if states[reg.Slug].SyncedAt == "" || states[reg.Slug].Error != "" {
-		t.Fatalf("sync state not recorded: %+v", states[reg.Slug])
-	}
-
-	results, err := a.Search(ctx, "fill")
-	if err != nil {
-		t.Fatalf("search: %v", err)
-	}
-	if len(results) == 0 || results[0].Name != "pdf" {
-		t.Fatalf("search not repopulated: %+v", results)
-	}
-}
-
 // newKitStub installs a fake sbx CLI answering `kit inspect --json` so the kit
 // checkout path can be exercised without sandboxd.
 func newKitStub(t *testing.T) {
@@ -173,8 +99,9 @@ func TestStartRepopulationKeepsWorkingWhenStoreFails(t *testing.T) {
 	defer cancel()
 	a, _ := newTestApp(t)
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	newKitStub(t)
 
-	reg, err := a.Fleet.CreateStore(fleet.StoreReg{Kind: fleet.StoreSkills, Name: "offline", URL: "file:///nonexistent/sandwarden-store"})
+	reg, err := a.Fleet.CreateStore(fleet.StoreReg{Kind: fleet.StoreKits, Name: "offline", URL: "file:///nonexistent/sandwarden-store"})
 	if err != nil {
 		t.Fatalf("create store: %v", err)
 	}
@@ -183,16 +110,16 @@ func TestStartRepopulationKeepsWorkingWhenStoreFails(t *testing.T) {
 	defer unsubscribe()
 
 	a.Start(ctx)
-	waitForTopic(t, events, TopicSkills)
+	waitForTopic(t, events, TopicKits)
 
-	states, err := a.Store.StoreStates(ctx, string(fleet.StoreSkills))
+	states, err := a.Store.StoreStates(ctx, string(fleet.StoreKits))
 	if err != nil {
 		t.Fatalf("store states: %v", err)
 	}
 	if states[reg.Slug].Error == "" || states[reg.Slug].SyncedAt != "" {
 		t.Fatalf("offline store error not surfaced: %+v", states[reg.Slug])
 	}
-	views, err := a.ListSkillStores(ctx)
+	views, err := a.ListKitStores(ctx)
 	if err != nil {
 		t.Fatalf("app must keep working after a failed store: %v", err)
 	}
@@ -205,9 +132,10 @@ func TestRepopulateSkipsHealthyStores(t *testing.T) {
 	ctx := context.Background()
 	a, _ := newTestApp(t)
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	newKitStub(t)
 
-	src := newSkillSourceRepo(t, "pdf", "Fill in PDF forms.")
-	reg, err := a.Fleet.CreateStore(fleet.StoreReg{Kind: fleet.StoreSkills, Name: "acme", URL: "file://" + src})
+	src := newKitSourceRepo(t, "go-lint")
+	reg, err := a.Fleet.CreateStore(fleet.StoreReg{Kind: fleet.StoreKits, Name: "kitbox", URL: "file://" + src})
 	if err != nil {
 		t.Fatalf("create store: %v", err)
 	}
@@ -219,7 +147,7 @@ func TestRepopulateSkipsHealthyStores(t *testing.T) {
 	}
 	a.repopulateCatalogs(ctx)
 
-	states, err := a.Store.StoreStates(ctx, string(fleet.StoreSkills))
+	states, err := a.Store.StoreStates(ctx, string(fleet.StoreKits))
 	if err != nil {
 		t.Fatalf("store states: %v", err)
 	}
@@ -229,7 +157,7 @@ func TestRepopulateSkipsHealthyStores(t *testing.T) {
 	if states[reg.Slug].Error != "" {
 		t.Fatalf("healthy store must be skipped, got error %q", states[reg.Slug].Error)
 	}
-	if _, err := os.Stat(storeCheckoutPath(fleet.StoreSkills, reg.Slug)); err != nil {
+	if _, err := os.Stat(storeCheckoutPath(fleet.StoreKits, reg.Slug)); err != nil {
 		t.Fatalf("healthy checkout must be kept: %v", err)
 	}
 }
@@ -238,24 +166,25 @@ func TestRepopulateReclonesMissingCheckout(t *testing.T) {
 	ctx := context.Background()
 	a, _ := newTestApp(t)
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	newKitStub(t)
 
-	src := newSkillSourceRepo(t, "pdf", "Fill in PDF forms.")
-	reg, err := a.Fleet.CreateStore(fleet.StoreReg{Kind: fleet.StoreSkills, Name: "acme", URL: "file://" + src})
+	src := newKitSourceRepo(t, "go-lint")
+	reg, err := a.Fleet.CreateStore(fleet.StoreReg{Kind: fleet.StoreKits, Name: "kitbox", URL: "file://" + src})
 	if err != nil {
 		t.Fatalf("create store: %v", err)
 	}
 	a.repopulateCatalogs(ctx)
 
-	checkout := storeCheckoutPath(fleet.StoreSkills, reg.Slug)
+	checkout := storeCheckoutPath(fleet.StoreKits, reg.Slug)
 	if err := os.RemoveAll(checkout); err != nil {
 		t.Fatalf("remove checkout: %v", err)
 	}
 	a.repopulateCatalogs(ctx)
 
-	if _, err := os.Stat(filepath.Join(checkout, "skills", "pdf", "SKILL.md")); err != nil {
+	if _, err := os.Stat(filepath.Join(checkout, "go-lint", "spec.yaml")); err != nil {
 		t.Fatalf("sweep did not restore the checkout: %v", err)
 	}
-	items, err := a.Store.ListSkillItems(ctx, reg.Slug)
+	items, err := a.Store.ListKitItems(ctx, reg.Slug)
 	if err != nil || len(items) != 1 {
 		t.Fatalf("catalog after restore = %+v, %v", items, err)
 	}

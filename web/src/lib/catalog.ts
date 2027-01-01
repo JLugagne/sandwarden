@@ -1,10 +1,5 @@
 import type { MenuSelectGroup, MenuSelectOption } from "@/components/ui";
-import type { KitItemView, SkillItem, SkillRef } from "@/types";
-
-/** Stable identity of a catalog item: store slug, kind and name. */
-export function skillRefKey(ref: SkillRef): string {
-  return `${ref.store}\u0000${ref.kind}\u0000${ref.name}`;
-}
+import type { KitItemView } from "@/types";
 
 function groupByStore<T>(
   items: T[],
@@ -26,20 +21,6 @@ function groupByStore<T>(
       keywords: label,
       options: options.sort((left, right) => left.label.localeCompare(right.label)),
     }));
-}
-
-export function skillMenuGroups(items: SkillItem[]): MenuSelectGroup[] {
-  return groupByStore(
-    items,
-    (item) => item.store_name,
-    (item) => ({
-      value: skillRefKey(item),
-      label: item.kind === "command" ? `/${item.name}` : item.name,
-      description: item.description || undefined,
-      tag: { label: item.kind === "command" ? "command" : "skill", tone: item.kind === "command" ? "accent" : undefined },
-      keywords: `${item.name} ${item.plugin} ${item.description}`,
-    }),
-  );
 }
 
 export function kitMenuGroups(items: KitItemView[]): MenuSelectGroup[] {

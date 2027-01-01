@@ -21,12 +21,10 @@ func TestStartConvergesSandbox(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create cache: %v", err)
 	}
-	skill, skillHost := seedSkillStore(t, env, fl, "internal-skills", "pdf")
 	mountHost := t.TempDir()
 	mustCreateSandbox(t, fl, "box", fleet.SandboxApp{
 		Profiles: []string{profile.Slug},
 		Caches:   []string{cache.Slug},
-		Skills:   []fleet.SkillRef{skill},
 		Mounts:   []fleet.MountRef{{HostPath: mountHost, TargetPath: "/src", ReadOnly: true}},
 	})
 
@@ -35,7 +33,7 @@ func TestStartConvergesSandbox(t *testing.T) {
 		t.Fatalf("start: %v\n%s", err, stdout)
 	}
 	mustContain(t, stdout, "box: started")
-	mustContain(t, stdout, "apply: 1 rule(s), 1 mount(s), 1 cache(s), 1 skill(s) mounted, 0 removed")
+	mustContain(t, stdout, "apply: 1 rule(s), 1 mount(s), 1 cache(s), 0 skill(s) mounted, 0 removed")
 
 	if !env.daemon.called("POST", "/sandbox/box/start") {
 		t.Error("expected the daemon to be asked to start box")
@@ -50,8 +48,6 @@ func TestStartConvergesSandbox(t *testing.T) {
 		"mount box " + mountHost + ":/src:ro",
 		"exec box mkdir -p /home/agent/go/pkg/mod",
 		"mount box " + cacheHost + ":/home/agent/go/pkg/mod",
-		"exec box mkdir -p /home/agent/.agents/skills/pdf",
-		"mount box " + skillHost + ":/home/agent/.agents/skills/pdf:ro",
 	} {
 		env.requireSbxCall(t, want)
 	}

@@ -8,6 +8,5 @@ func (a *App) StartDaemon(ctx context.Context) error {
 		return err
 	}
 	a.Notify(TopicSandboxes)
-	a.requestReconcile()
 	return nil
 }

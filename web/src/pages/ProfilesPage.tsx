@@ -20,7 +20,6 @@ import {
   IconFolder,
   IconPlus,
   Input,
-  MenuSelect,
   Modal,
   PageHeader,
   Panel,
@@ -32,10 +31,8 @@ import {
   TH,
   TRow,
 } from "@/components/ui";
-import { skillMenuGroups, skillRefKey } from "@/lib/catalog";
 import { cn } from "@/lib/cn";
-import { KindBadge } from "@/pages/SkillsPage";
-import type { CacheView, ProfileView, SkillItem, SkillRef } from "@/types";
+import type { CacheView, ProfileView } from "@/types";
 
 type ProfileBody = { name: string; description: string; is_default: boolean; is_global: boolean };
 type MountInput = { host_path: string; target_path: string; read_only: boolean };
@@ -53,7 +50,6 @@ export function ProfilesPage() {
   const [highlight, setHighlight] = useState<string | null>(null);
 
   const profiles = useQuery({ queryKey: queryKeys.profiles, queryFn: api.profiles });
-  const catalog = useQuery({ queryKey: queryKeys.skillItems, queryFn: () => api.skillItems() });
   const caches = useQuery({ queryKey: queryKeys.caches, queryFn: api.caches });
 
   const create = useApiMutation({
@@ -79,16 +75,6 @@ export function ProfilesPage() {
     mutationFn: ({ slug, decision, pattern }: { slug: string; decision: string; pattern: string }) =>
       api.removeRule(slug, { decision, pattern }),
     success: "Rule removed",
-  });
-  const addItem = useApiMutation({
-    mutationFn: ({ slug, ref }: { slug: string; ref: SkillRef }) =>
-      api.addProfileSkillItem(slug, ref),
-    success: "Skill added to profile",
-  });
-  const removeItem = useApiMutation({
-    mutationFn: ({ slug, ref }: { slug: string; ref: SkillRef }) =>
-      api.removeProfileSkillItem(slug, ref),
-    success: "Skill removed from profile",
   });
   const addMount = useApiMutation({
     mutationFn: ({ slug, body }: { slug: string; body: MountInput }) =>
@@ -148,7 +134,7 @@ export function ProfilesPage() {
     <>
       <PageHeader
         title="Profiles"
-        subtitle="Reusable bundles: allow/deny rules, skills, default mounts and caches applied to every assigned sandbox."
+        subtitle="Reusable bundles: allow/deny rules, default mounts and caches applied to every assigned sandbox."
       />
 
       <div className="flex flex-col gap-4">
@@ -160,7 +146,7 @@ export function ProfilesPage() {
             <Spinner />
           </div>
         ) : rows.length === 0 ? (
-          <EmptyState title="No profiles yet" description="Create one above, then add rules, skills, mounts and caches." />
+          <EmptyState title="No profiles yet" description="Create one above, then add rules, mounts and caches." />
         ) : (
           rows.map((profile) => (
             <div key={profile.slug} id={`profile-${profile.slug}`}>
@@ -179,14 +165,11 @@ export function ProfilesPage() {
       <ProfileDialog
         profile={openProfile}
         caches={caches.data ?? []}
-        catalog={catalog.data ?? []}
         busy={update.isPending}
         onClose={() => setEditing(null)}
         onSave={(body) => openProfile && update.mutate({ slug: openProfile.slug, body })}
         addRule={addRule}
         removeRule={removeRule}
-        addItem={addItem}
-        removeItem={removeItem}
         addMount={addMount}
         removeMount={removeMount}
         addCache={addCache}
@@ -295,7 +278,6 @@ function ProfileCard({
       <div className="flex flex-col gap-3">
         <div className="flex flex-wrap gap-1.5">
           <Counter label="rules" value={profileRuleCount(profile)} />
-          <Counter label="skills" value={(profile.skills ?? []).length} />
           <Counter label="mounts" value={(profile.mounts ?? []).length} />
           <Counter label="caches" value={(profile.caches ?? []).length} />
           <Counter label="sandboxes" value={sandboxes.length} />
@@ -533,97 +515,6 @@ function AddRuleRow({ busy, onAdd }: { busy: boolean; onAdd: (decision: string, 
   );
 }
 
-function SkillsSection({
-  profile,
-  catalog,
-  add,
-  remove,
-  addBusy,
-  removeBusyKey,
-}: {
-  profile: ProfileView;
-  catalog: SkillItem[];
-  add: (ref: SkillRef) => void;
-  remove: (ref: SkillRef) => void;
-  addBusy: boolean;
-  removeBusyKey: string | null;
-}) {
-  const current = profile.skills ?? [];
-  const currentKeys = new Set(current.map(skillRefKey));
-  const available = catalog.filter((item) => !currentKeys.has(skillRefKey(item)));
-  const groups = skillMenuGroups(available);
-  const pick = (key: string) => {
-    const item = available.find((entry) => skillRefKey(entry) === key);
-    if (item) add({ store: item.store, kind: item.kind, name: item.name });
-  };
-
-  return (
-    <div className="flex flex-col">
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <p className="text-sm text-muted">
-          Skills and commands mounted read-only at ~/.agents in every sandbox this profile is assigned to.
-        </p>
-        <Link to="/skills" className="text-xs text-accent hover:underline">
-          Manage stores
-        </Link>
-      </div>
-      {current.length === 0 ? (
-        <p className="mb-3 text-sm text-muted">Nothing selected.</p>
-      ) : (
-        <TableWrap className="rounded-sm border border-border">
-          <thead>
-            <tr>
-              <TH>Kind</TH>
-              <TH>Name</TH>
-              <TH>Store</TH>
-              <TH className="w-24" />
-            </tr>
-          </thead>
-          <tbody>
-            {current.map((ref) => {
-              const key = skillRefKey(ref);
-              const item = catalog.find((entry) => skillRefKey(entry) === key);
-              return (
-                <TRow key={key}>
-                  <TD>
-                    <KindBadge kind={ref.kind} />
-                  </TD>
-                  <TD className="font-medium">{ref.name}</TD>
-                  <TD className="text-muted">{item?.store_name ?? ref.store}</TD>
-                  <TD className="text-right">
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      loading={removeBusyKey === key}
-                      onClick={() => remove({ store: ref.store, kind: ref.kind, name: ref.name })}
-                    >
-                      Remove
-                    </Button>
-                  </TD>
-                </TRow>
-              );
-            })}
-          </tbody>
-        </TableWrap>
-      )}
-      <div className="mt-4">
-        {available.length === 0 ? (
-          <p className="text-sm text-muted">Every discovered item is already selected.</p>
-        ) : (
-          <MenuSelect
-            groups={groups}
-            onChange={pick}
-            placeholder="Choose a skill or command…"
-            searchPlaceholder="Search skills and commands…"
-            disabled={addBusy}
-            className="max-w-md"
-          />
-        )}
-      </div>
-    </div>
-  );
-}
-
 function MountsSection({
   profile,
   add,
@@ -837,14 +728,11 @@ function CachesSection({
 function ProfileDialog({
   profile,
   caches,
-  catalog,
   busy,
   onClose,
   onSave,
   addRule,
   removeRule,
-  addItem,
-  removeItem,
   addMount,
   removeMount,
   addCache,
@@ -852,7 +740,6 @@ function ProfileDialog({
 }: {
   profile: ProfileView | null;
   caches: CacheView[];
-  catalog: SkillItem[];
   busy: boolean;
   onClose: () => void;
   onSave: (body: ProfileBody) => void;
@@ -861,12 +748,6 @@ function ProfileDialog({
     isPending: boolean;
     variables?: { slug: string; decision: string; pattern: string };
     mutate: (variables: { slug: string; decision: string; pattern: string }) => void;
-  };
-  addItem: { isPending: boolean; mutate: (variables: { slug: string; ref: SkillRef }) => void };
-  removeItem: {
-    isPending: boolean;
-    variables?: { slug: string; ref: SkillRef };
-    mutate: (variables: { slug: string; ref: SkillRef }) => void;
   };
   addMount: { isPending: boolean; mutate: (variables: { slug: string; body: MountInput }) => void };
   removeMount: {
@@ -929,7 +810,6 @@ function ProfileDialog({
             tabs={[
               { id: "general", label: "General" },
               { id: "rules", label: "Rules", count: profileRuleCount(profile) },
-              { id: "skills", label: "Skills", count: (profile.skills ?? []).length },
               { id: "mounts", label: "Mounts", count: (profile.mounts ?? []).length },
               { id: "caches", label: "Caches", count: (profile.caches ?? []).length },
             ]}
@@ -950,16 +830,6 @@ function ProfileDialog({
             />
           ) : null}
           {tab === "rules" ? <RulesSection profile={profile} addRule={addRule} removeRule={removeRule} /> : null}
-          {tab === "skills" ? (
-            <SkillsSection
-              profile={profile}
-              catalog={catalog}
-              add={(ref) => addItem.mutate({ slug: profile.slug, ref })}
-              remove={(ref) => removeItem.mutate({ slug: profile.slug, ref })}
-              addBusy={addItem.isPending}
-              removeBusyKey={removeItem.isPending && removeItem.variables ? skillRefKey(removeItem.variables.ref) : null}
-            />
-          ) : null}
           {tab === "mounts" ? (
             <MountsSection
               profile={profile}

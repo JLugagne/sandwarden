@@ -13,7 +13,6 @@ import (
 	"github.com/JLugagne/sandwarden/internal/fleet"
 	"github.com/JLugagne/sandwarden/internal/kits"
 	"github.com/JLugagne/sandwarden/internal/sbx"
-	"github.com/JLugagne/sandwarden/internal/skills"
 	"github.com/JLugagne/sandwarden/internal/store"
 	"github.com/goccy/go-yaml"
 )
@@ -182,7 +181,7 @@ func (a *App) KitValidate(ctx context.Context, storeSlug, name string) (KitValid
 
 func (a *App) syncKitStore(ctx context.Context, reg *fleet.StoreReg) (*fleet.StoreReg, error) {
 	path := storeCheckoutPath(fleet.StoreKits, reg.Slug)
-	if err := skills.Checkout(ctx, path, reg.URL, reg.Ref, skills.Auth(reg.Auth)); err != nil {
+	if err := kits.Checkout(ctx, path, reg.URL, reg.Ref, kits.Auth(reg.Auth)); err != nil {
 		_ = a.Store.SetStoreSync(ctx, string(fleet.StoreKits), reg.Slug, "", err.Error())
 		return reg, err
 	}

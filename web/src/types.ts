@@ -172,7 +172,7 @@ export interface SandboxDetail {
   caches: SandboxCache[] | null;
   profile_mounts: SandboxProfileMount[] | null;
   direct_mounts?: SandboxDirectMount[] | null;
-  skills?: SandboxSkill[] | null;
+  skills_mode?: string;
   additional_workspaces?: WorkspaceMount[] | null;
 }
 
@@ -373,56 +373,11 @@ export interface CacheInput {
   enabled: boolean;
 }
 
-export interface SkillStore {
-  slug: string;
+export interface NativeSkill {
   name: string;
-  description: string;
-  url: string;
-  ref: string;
-  auth: string;
-  path: string;
-  synced_at: string;
-  error: string;
-}
-
-export interface SkillStoreInput {
-  name: string;
-  description: string;
-  url: string;
-  ref: string;
-  auth: string;
-}
-
-export interface SkillItem {
-  store: string;
-  store_name: string;
-  kind: string;
-  name: string;
-  description: string;
-  plugin: string;
-  rel_path: string;
-}
-
-export interface SandboxSkill {
-  store: string;
-  store_name: string;
-  kind: string;
-  name: string;
-  description: string;
-  plugin: string;
-  rel_path: string;
-  target: string;
-  sources: string[] | null;
-  mounted: boolean;
-  conflict?: string;
-  missing?: boolean;
-  orphan?: boolean;
-}
-
-export interface SkillReconcileResult {
-  applied: number;
-  removed: number;
-  errors: string[] | null;
+  description?: string;
+  source?: string;
+  path?: string;
 }
 
 export interface KitStore {

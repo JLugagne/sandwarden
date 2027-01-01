@@ -1,4 +1,4 @@
-package skills
+package kits
 
 import (
 	"context"

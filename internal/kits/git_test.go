@@ -1,4 +1,4 @@
-package skills
+package kits
 
 import (
 	"context"
@@ -303,6 +303,16 @@ func writeTestRSAKey(t *testing.T, path string) {
 	}
 	block := &pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}
 	writeTestFile(t, path, string(pem.EncodeToMemory(block)))
+}
+
+func writeTestFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("mkdir %s: %v", path, err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
 }
 
 func writeTestEd25519Key(t *testing.T, path string) {

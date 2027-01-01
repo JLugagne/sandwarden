@@ -38,7 +38,6 @@ export interface CreateSandboxRequest {
     "kits": string[] | null;
     "profiles": string[] | null;
     "caches": string[] | null;
-    "skills": SkillRefRequest[] | null;
     "run_args": string;
     "mounts": MountRequest[] | null;
     "publish": string[] | null;
@@ -243,26 +242,6 @@ export interface ServiceSecretRequest {
     "command": string;
     "refresh": string;
     "overwrite": boolean;
-}
-
-/**
- * SkillRefRequest identifies one catalog item by store slug, kind and name.
- */
-export interface SkillRefRequest {
-    "store": string;
-    "kind": string;
-    "name": string;
-}
-
-/**
- * SkillStoreRequest mirrors the skill store form payload.
- */
-export interface SkillStoreRequest {
-    "name": string;
-    "description": string;
-    "url": string;
-    "ref": string;
-    "auth": string;
 }
 
 /**

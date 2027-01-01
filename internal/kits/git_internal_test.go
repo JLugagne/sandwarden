@@ -1,4 +1,4 @@
-package skills
+package kits
 
 import (
 	"crypto/ed25519"

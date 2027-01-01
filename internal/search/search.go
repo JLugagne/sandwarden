@@ -278,29 +278,14 @@ func (d Document) snippet(terms []string) string {
 	return strings.TrimSpace(window)
 }
 
-// Collect lists every skill, command and kit with the body read from its
-// checkout. Missing or unreadable files only cost the body.
+// Collect lists every kit with the body read from its checkout. Missing or
+// unreadable files only cost the body.
 func Collect(ctx context.Context, st *store.Store, storePaths map[string]string) ([]Document, error) {
-	skills, err := st.ListAllSkillItems(ctx)
-	if err != nil {
-		return nil, err
-	}
 	kits, err := st.ListAllKitItems(ctx)
 	if err != nil {
 		return nil, err
 	}
-	docs := make([]Document, 0, len(skills)+len(kits))
-	for _, item := range skills {
-		root := storePaths["skill:"+item.Store]
-		docs = append(docs, Document{
-			Kind:        Kind(item.Kind),
-			Store:       item.Store,
-			Name:        item.Name,
-			Description: item.Description,
-			Plugin:      item.Plugin,
-			Body:        skillBody(root, item.RelPath, item.Kind),
-		})
-	}
+	docs := make([]Document, 0, len(kits))
 	for _, item := range kits {
 		root := storePaths["kit:"+item.Store]
 		docs = append(docs, Document{
@@ -314,19 +299,6 @@ func Collect(ctx context.Context, st *store.Store, storePaths map[string]string)
 		})
 	}
 	return docs, nil
-}
-
-// skillBody reads the markdown of one skill or command. Skill items point at
-// their directory (SKILL.md inside), commands at the markdown file itself.
-func skillBody(root, relPath, kind string) string {
-	if root == "" || relPath == "" {
-		return ""
-	}
-	path := filepath.Join(root, filepath.FromSlash(relPath))
-	if kind == string(KindSkill) {
-		path = filepath.Join(path, "SKILL.md")
-	}
-	return readBody(path)
 }
 
 // readBody reads a checkout file, truncating it to maxBodyRunes and dropping

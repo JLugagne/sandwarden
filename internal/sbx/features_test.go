@@ -163,3 +163,19 @@ func TestFeatureTableCoversDocumentedMinimums(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckMinVersion(t *testing.T) {
+	if err := CheckMinVersion(ParseVersion("v0.54.1")); err != nil {
+		t.Fatalf("v0.54.1 should be supported: %v", err)
+	}
+	if err := CheckMinVersion(ParseVersion("v0.54.0")); err != nil {
+		t.Fatalf("v0.54.0 should be supported: %v", err)
+	}
+	if err := CheckMinVersion(Version{}); err != nil {
+		t.Fatalf("unknown version should be allowed: %v", err)
+	}
+	err := CheckMinVersion(ParseVersion("v0.53.9"))
+	if err == nil || !strings.Contains(err.Error(), MinSupportedVersion) {
+		t.Fatalf("expected error mentioning %s, got %v", MinSupportedVersion, err)
+	}
+}

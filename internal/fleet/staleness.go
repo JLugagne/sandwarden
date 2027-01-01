@@ -191,7 +191,9 @@ func (f *Fleet) forget(kind EntityKind, slug string) {
 // entityFiles lists the files an entity owns under its directory.
 func entityFiles(kind EntityKind) []string {
 	switch kind {
-	case EntitySandbox, EntityProfile:
+	case EntitySandbox:
+		return []string{sbxenvFile, specFile, sidecarFile}
+	case EntityProfile:
 		return []string{specFile, sidecarFile}
 	case EntityCache:
 		return []string{sidecarFile}

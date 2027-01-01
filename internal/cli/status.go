@@ -47,8 +47,8 @@ func statusCmd(opts *Options) *cobra.Command {
 				if detail.Incomplete {
 					configState = "incomplete"
 				}
-				fmt.Fprintf(cmd.OutOrStdout(), "%s: %s, profiles=%v, caches=%d, skills=%d, mounts=%d, config=%s\n",
-					name, detail.Sandbox.Status, detail.Sandbox.Profiles, len(detail.Caches), len(detail.Skills), len(detail.DirectMounts), configState)
+				fmt.Fprintf(cmd.OutOrStdout(), "%s: %s, profiles=%v, caches=%d, mounts=%d, config=%s\n",
+					name, detail.Sandbox.Status, detail.Sandbox.Profiles, len(detail.Caches), len(detail.DirectMounts), configState)
 				if detail.Incomplete {
 					fmt.Fprintln(cmd.OutOrStdout(), "  incomplete config: CPU, memory and env were not recoverable; recreate will not restore them")
 				}

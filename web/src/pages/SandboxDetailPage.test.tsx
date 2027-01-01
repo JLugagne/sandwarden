@@ -40,7 +40,6 @@ const detail: SandboxDetail = {
   policy_rules: [],
   caches: [],
   profile_mounts: [],
-  skills: [],
   additional_workspaces: [],
 };
 

@@ -1,0 +1,697 @@
+package fleet
+
+import (
+	"errors"
+	"fmt"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+
+	"github.com/goccy/go-yaml"
+)
+
+const (
+	// sbxenvFile is the primary declarative sandbox file.
+	sbxenvFile = "sbxenv.yaml"
+	// SbxenvSchemaVersion is the only schemaVersion `sbx env` accepts.
+	SbxenvSchemaVersion = 1
+)
+
+// Sbxenv is the subset of the sbxenv.yaml schema sandwarden reads and writes.
+// The field order is the document order, so marshaling is deterministic.
+type Sbxenv struct {
+	SchemaVersion        int                         `yaml:"schemaVersion"`
+	Name                 string                      `yaml:"name,omitempty"`
+	Agent                string                      `yaml:"agent"`
+	Kits                 []any                       `yaml:"kits,omitempty"`
+	Workspace            *SbxenvWorkspace            `yaml:"workspace,omitempty"`
+	AdditionalWorkspaces []SbxenvAdditionalWorkspace `yaml:"additionalWorkspaces,omitempty"`
+	Env                  yaml.MapSlice               `yaml:"env,omitempty"`
+	Ports                []SbxenvPort                `yaml:"ports,omitempty"`
+}
+
+// SbxenvKitEntry is the mapping form of a kits: entry, carrying the arguments
+// that kit declares. A kit without arguments is emitted as a bare string.
+type SbxenvKitEntry struct {
+	Source string        `yaml:"source"`
+	Args   yaml.MapSlice `yaml:"args,omitempty"`
+}
+
+// SbxenvWorkspace is the single read-write workspace sbxenv mounts, cloned
+// into the sandbox when Clone is set.
+type SbxenvWorkspace struct {
+	Path  string `yaml:"path"`
+	Clone bool   `yaml:"clone,omitempty"`
+}
+
+// SbxenvAdditionalWorkspace is one extra workspace beyond the primary one.
+type SbxenvAdditionalWorkspace struct {
+	Path   string `yaml:"path"`
+	Target string `yaml:"target,omitempty"`
+}
+
+// SbxenvPort is one published port. An omitted Host asks sbxenv for an
+// ephemeral host port, as `sbx create -p SANDBOX_PORT` does.
+type SbxenvPort struct {
+	Sandbox  int    `yaml:"sandbox"`
+	Host     int    `yaml:"host,omitempty"`
+	Protocol string `yaml:"protocol,omitempty"`
+}
+
+// Clone returns a deep copy of the Sbxenv document.
+func (e *Sbxenv) Clone() *Sbxenv {
+	if e == nil {
+		return nil
+	}
+	c := *e
+	if len(e.Kits) > 0 {
+		c.Kits = make([]any, len(e.Kits))
+		for i, k := range e.Kits {
+			switch v := k.(type) {
+			case SbxenvKitEntry:
+				v.Args = append(yaml.MapSlice(nil), v.Args...)
+				c.Kits[i] = v
+			case *SbxenvKitEntry:
+				if v != nil {
+					cp := *v
+					cp.Args = append(yaml.MapSlice(nil), v.Args...)
+					c.Kits[i] = &cp
+				}
+			default:
+				c.Kits[i] = k
+			}
+		}
+	}
+	if e.Workspace != nil {
+		w := *e.Workspace
+		c.Workspace = &w
+	}
+	if len(e.AdditionalWorkspaces) > 0 {
+		c.AdditionalWorkspaces = append([]SbxenvAdditionalWorkspace(nil), e.AdditionalWorkspaces...)
+	}
+	if len(e.Env) > 0 {
+		c.Env = append(yaml.MapSlice(nil), e.Env...)
+	}
+	if len(e.Ports) > 0 {
+		c.Ports = append([]SbxenvPort(nil), e.Ports...)
+	}
+	return &c
+}
+
+// sbxenvKitArgValue is one resolved argument of a kit. scoped records whether
+// it names its kit, because a scoped value wins over a bare one for the same
+// key regardless of declaration order.
+type sbxenvKitArgValue struct {
+	value  string
+	scoped bool
+}
+
+// sbxenvProtocols are the protocols `sbx env` accepts in a port binding.
+var sbxenvProtocols = map[string]bool{
+	"tcp": true, "tcp4": true, "tcp6": true,
+	"udp": true, "udp4": true, "udp6": true,
+}
+
+// BuildSbxenv converts a sandbox's name, spec and sidecar into an Sbxenv
+// document plus a report of fields sbxenv.yaml cannot express.
+func BuildSbxenv(name string, spec Spec, app SandboxApp) (Sbxenv, []string) {
+	var report []string
+	doc := Sbxenv{
+		SchemaVersion: SbxenvSchemaVersion,
+		Agent:         strings.TrimSpace(spec.Agent()),
+	}
+	trimmedName := strings.TrimSpace(name)
+	if SbxenvNameOK(trimmedName) {
+		doc.Name = trimmedName
+	} else {
+		report = append(report, fmt.Sprintf("name %q cannot be expressed in sbxenv.yaml (sbxenv names match ^[a-zA-Z0-9][a-zA-Z0-9.-]+$, need at least two characters and cannot be \"default\")", trimmedName))
+	}
+	if c := app.Create; c != nil {
+		doc.Kits = sbxenvKits(c, &report)
+		doc.Workspace, doc.AdditionalWorkspaces = sbxenvWorkspacesFrom(c, &report)
+		doc.Ports = sbxenvPortsFrom(c.Publish, &report)
+	}
+	doc.Env = sbxenvEnv(spec, &report)
+	return doc, report
+}
+
+// ApplySbxenvToSandbox hydrates sb.Spec and sb.App from sb.Sbxenv when loaded
+// from sbxenv.yaml, preserving any delta fields stored in sandwarden.yaml.
+func ApplySbxenvToSandbox(sb *Sandbox) {
+	if sb == nil || sb.Sbxenv == nil {
+		return
+	}
+	env := sb.Sbxenv
+	if sb.Spec.SchemaVersion == "" {
+		sb.Spec.SchemaVersion = "2"
+	}
+	if sb.Spec.Kind == "" {
+		sb.Spec.Kind = "mixin"
+	}
+	if sb.Spec.Name == "" {
+		sb.Spec.Name = sb.Slug
+	}
+	if strings.TrimSpace(sb.App.Sandbox) == "" {
+		switch {
+		case strings.TrimSpace(env.Name) != "":
+			sb.App.Sandbox = strings.TrimSpace(env.Name)
+		case strings.TrimSpace(sb.Spec.DisplayName) != "":
+			sb.App.Sandbox = strings.TrimSpace(sb.Spec.DisplayName)
+		default:
+			sb.App.Sandbox = sb.Slug
+		}
+	}
+	if agent := strings.TrimSpace(env.Agent); agent != "" {
+		if sb.Spec.Requires == nil {
+			sb.Spec.Requires = &SpecRequires{}
+		}
+		sb.Spec.Requires.Agent = agent
+	}
+	if len(env.Env) > 0 {
+		if sb.Spec.Environment == nil {
+			sb.Spec.Environment = &SpecEnv{}
+		}
+		if sb.Spec.Environment.Variables == nil {
+			sb.Spec.Environment.Variables = make(map[string]string, len(env.Env))
+		}
+		for _, item := range env.Env {
+			key := fmt.Sprint(item.Key)
+			sb.Spec.Environment.Variables[key] = fmt.Sprint(item.Value)
+		}
+	}
+	hasCreateFields := env.Workspace != nil || len(env.AdditionalWorkspaces) > 0 || len(env.Kits) > 0 || len(env.Ports) > 0
+	if hasCreateFields && sb.App.Create == nil {
+		sb.App.Create = &SandboxCreate{}
+	}
+	if sb.App.Create == nil {
+		return
+	}
+	if env.Workspace != nil || len(env.AdditionalWorkspaces) > 0 {
+		var workspaces []string
+		if env.Workspace != nil && strings.TrimSpace(env.Workspace.Path) != "" {
+			primaryPath := strings.TrimSpace(env.Workspace.Path)
+			// Preserve a custom mount target on the primary workspace from sandwarden.yaml,
+			// since sbxenv.yaml's workspace block cannot express target.
+			if len(sb.App.Create.Workspaces) > 0 {
+				origPath, origTarget, origRO := sbxenvSplitWorkspace(sb.App.Create.Workspaces[0])
+				if !origRO && origPath == primaryPath && origTarget != "" {
+					primaryPath += ":" + origTarget
+				}
+			}
+			workspaces = append(workspaces, primaryPath)
+			sb.App.Create.Clone = env.Workspace.Clone
+		}
+		for _, ws := range env.AdditionalWorkspaces {
+			p := strings.TrimSpace(ws.Path)
+			if p == "" {
+				continue
+			}
+			if t := strings.TrimSpace(ws.Target); t != "" {
+				workspaces = append(workspaces, p+":"+t)
+			} else {
+				workspaces = append(workspaces, p)
+			}
+		}
+		// Preserve read-only workspace entries stored only in sandwarden.yaml.
+		for _, raw := range sb.App.Create.Workspaces {
+			if _, _, ro := sbxenvSplitWorkspace(raw); ro {
+				workspaces = append(workspaces, strings.TrimSpace(raw))
+			}
+		}
+		sb.App.Create.Workspaces = workspaces
+	}
+	if len(env.Kits) > 0 {
+		var kits []string
+		var kitArgs []string
+		matchedRefs := make([]string, 0, len(env.Kits))
+		for _, raw := range env.Kits {
+			src, args := extractSbxenvKit(raw)
+			if src == "" {
+				continue
+			}
+			kits = append(kits, src)
+			matchedRefs = append(matchedRefs, src)
+			kitName := SbxenvKitName(src)
+			for _, item := range args {
+				key := fmt.Sprint(item.Key)
+				val := fmt.Sprint(item.Value)
+				if kitName != "" {
+					kitArgs = append(kitArgs, kitName+"."+key+"="+val)
+				} else {
+					kitArgs = append(kitArgs, key+"="+val)
+				}
+			}
+		}
+		// Preserve scoped kitArgs stored in sandwarden.yaml whose selector
+		// doesn't match any kit in sbxenv.yaml (so they aren't dropped on reload).
+		for _, raw := range sb.App.Create.KitArgs {
+			raw = strings.TrimSpace(raw)
+			if raw == "" {
+				continue
+			}
+			left, _, ok := strings.Cut(raw, "=")
+			if !ok {
+				continue
+			}
+			selector, _, scoped := sbxenvSplitKitArg(strings.TrimSpace(left))
+			if scoped && sbxenvMatchKit(matchedRefs, selector) < 0 {
+				kitArgs = append(kitArgs, raw)
+			}
+		}
+		sb.App.Create.Kits = kits
+		if len(kitArgs) > 0 {
+			sb.App.Create.KitArgs = kitArgs
+		}
+	}
+	if len(env.Ports) > 0 {
+		publish := make([]string, 0, len(env.Ports))
+		for _, p := range env.Ports {
+			publish = append(publish, formatSbxenvPort(p))
+		}
+		// Preserve host-IP-bound publish entries stored only in sandwarden.yaml.
+		for _, raw := range sb.App.Create.Publish {
+			if _, err := ParseSbxenvPort(raw); err != nil {
+				publish = append(publish, strings.TrimSpace(raw))
+			}
+		}
+		sb.App.Create.Publish = publish
+	}
+}
+
+// extractSbxenvKit reads a kits: list item decoded from YAML.
+func extractSbxenvKit(raw any) (string, yaml.MapSlice) {
+	switch v := raw.(type) {
+	case string:
+		return strings.TrimSpace(v), nil
+	case SbxenvKitEntry:
+		return strings.TrimSpace(v.Source), v.Args
+	case *SbxenvKitEntry:
+		if v == nil {
+			return "", nil
+		}
+		return strings.TrimSpace(v.Source), v.Args
+	case map[string]any:
+		src, _ := v["source"].(string)
+		var args yaml.MapSlice
+		switch rawArgs := v["args"].(type) {
+		case map[string]any:
+			for k, val := range rawArgs {
+				args = append(args, yaml.MapItem{Key: k, Value: val})
+			}
+			args = sortMapSlice(args)
+		case yaml.MapSlice:
+			args = sortMapSlice(rawArgs)
+		}
+		return strings.TrimSpace(src), args
+	case yaml.MapSlice:
+		var src string
+		var args yaml.MapSlice
+		for _, item := range v {
+			switch fmt.Sprint(item.Key) {
+			case "source":
+				src = strings.TrimSpace(fmt.Sprint(item.Value))
+			case "args":
+				switch rawArgs := item.Value.(type) {
+				case map[string]any:
+					for k, val := range rawArgs {
+						args = append(args, yaml.MapItem{Key: k, Value: val})
+					}
+					args = sortMapSlice(args)
+				case yaml.MapSlice:
+					args = sortMapSlice(rawArgs)
+				}
+			}
+		}
+		return src, args
+	default:
+		return "", nil
+	}
+}
+
+// formatSbxenvPort renders a port binding in `sbx create -p` syntax.
+func formatSbxenvPort(p SbxenvPort) string {
+	var s string
+	if p.Host > 0 {
+		s = strconv.Itoa(p.Host) + ":" + strconv.Itoa(p.Sandbox)
+	} else {
+		s = strconv.Itoa(p.Sandbox)
+	}
+	if p.Protocol != "" {
+		s += "/" + p.Protocol
+	}
+	return s
+}
+
+// SbxenvNameOK mirrors the name rule `sbx env` enforces.
+func SbxenvNameOK(name string) bool {
+	if len(name) < 2 || name == "default" {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+		case (c == '.' || c == '-') && i > 0:
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// sbxenvWorkspacesFrom maps create.workspaces onto the single read-write
+// workspace sbxenv supports, carrying create.clone over as workspace.clone,
+// and returns the remaining writable entries as additionalWorkspaces (with
+// their custom mount target when one is set). Read-only entries are reported
+// and dropped.
+func sbxenvWorkspacesFrom(c *SandboxCreate, report *[]string) (*SbxenvWorkspace, []SbxenvAdditionalWorkspace) {
+	type entry struct {
+		index    int
+		path     string
+		target   string
+		readOnly bool
+	}
+	var writable []entry
+	for i, raw := range c.Workspaces {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		parsed := entry{index: i}
+		parsed.path, parsed.target, parsed.readOnly = sbxenvSplitWorkspace(raw)
+		if parsed.readOnly {
+			sbxenvUnsupported(report, fmt.Sprintf("create.workspaces[%d] (%s)", i, raw), "sbxenv mounts one read-write workspace")
+			continue
+		}
+		if parsed.path != "" && !filepath.IsAbs(parsed.path) {
+			*report = append(*report, fmt.Sprintf("create.workspaces[%d] (%s): sbxenv resolves a relative workspace path against the sbxenv.yaml file", i, parsed.path))
+		}
+		writable = append(writable, parsed)
+	}
+	if len(writable) == 0 {
+		if c.Clone {
+			sbxenvUnsupported(report, "create.clone", "workspace.clone needs a workspace path")
+		}
+		return nil, nil
+	}
+	primary := writable[0]
+	if primary.target != "" {
+		sbxenvUnsupported(report, fmt.Sprintf("create.workspaces[%d].target", primary.index), primary.target)
+	}
+	workspace := &SbxenvWorkspace{Path: primary.path, Clone: c.Clone}
+	var additional []SbxenvAdditionalWorkspace
+	for i, item := range writable {
+		if i == 0 {
+			continue
+		}
+		additional = append(additional, SbxenvAdditionalWorkspace{Path: item.path, Target: item.target})
+	}
+	return workspace, additional
+}
+
+// sbxenvSplitWorkspace separates a PATH[:TARGET][:ro] workspace entry into its
+// host path, optional container target and read-only marker.
+func sbxenvSplitWorkspace(raw string) (string, string, bool) {
+	value := strings.TrimSpace(raw)
+	readOnly := false
+	if strings.HasSuffix(value, ":ro") {
+		readOnly = true
+		value = strings.TrimSpace(strings.TrimSuffix(value, ":ro"))
+	}
+	path, target := value, ""
+	if idx := strings.Index(value, ":"); idx >= 0 {
+		path = strings.TrimSpace(value[:idx])
+		target = strings.TrimSpace(value[idx+1:])
+	}
+	return path, target, readOnly
+}
+
+// sbxenvKits maps create.kits and create.kitArgs onto the sbxenv kits list. A
+// kit without arguments stays a bare reference; one with arguments becomes a
+// mapping carrying its args mapping. A bare name=value kit argument applies to
+// every kit, while kit.name=value selects the kit whose reference (or last path
+// segment) matches kit.
+func sbxenvKits(c *SandboxCreate, report *[]string) []any {
+	var refs []string
+	for _, s := range c.Kits {
+		if s = strings.TrimSpace(s); s != "" {
+			refs = append(refs, s)
+		}
+	}
+	entries := make([]SbxenvKitEntry, len(refs))
+	argsByIndex := make([]map[string]sbxenvKitArgValue, len(refs))
+	for i := range argsByIndex {
+		argsByIndex[i] = map[string]sbxenvKitArgValue{}
+	}
+	for i, ref := range refs {
+		entries[i] = SbxenvKitEntry{Source: ref}
+		if sbxenvRelativeSource(ref) {
+			*report = append(*report, fmt.Sprintf("create.kits[%d] (%s): sbxenv resolves a relative kit source against the sbxenv.yaml file", i, ref))
+		}
+	}
+	setArg := func(argIndex, kitIndex int, name, value string, scoped bool) {
+		current, exists := argsByIndex[kitIndex][name]
+		if exists {
+			*report = append(*report, fmt.Sprintf("create.kitArgs[%d]: argument %s for kit %s overrides an earlier value", argIndex, name, refs[kitIndex]))
+			if current.scoped && !scoped {
+				return
+			}
+		}
+		argsByIndex[kitIndex][name] = sbxenvKitArgValue{value: value, scoped: scoped}
+	}
+	for i, raw := range c.KitArgs {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		left, value, ok := strings.Cut(raw, "=")
+		if !ok {
+			sbxenvUnsupported(report, fmt.Sprintf("create.kitArgs[%d] (%s)", i, raw), "a kit argument must be name=value")
+			continue
+		}
+		selector, name, scoped := sbxenvSplitKitArg(strings.TrimSpace(left))
+		if name == "" {
+			sbxenvUnsupported(report, fmt.Sprintf("create.kitArgs[%d] (%s)", i, raw), "the argument name is empty")
+			continue
+		}
+		if !scoped {
+			if len(refs) == 0 {
+				sbxenvUnsupported(report, fmt.Sprintf("create.kitArgs[%d] (%s)", i, raw), "no kit to apply the argument to")
+				continue
+			}
+			for j := range entries {
+				setArg(i, j, name, value, false)
+			}
+			continue
+		}
+		index := sbxenvMatchKit(refs, selector)
+		if index < 0 {
+			sbxenvUnsupported(report, fmt.Sprintf("create.kitArgs[%d] (%s)", i, raw), fmt.Sprintf("no kit matching %q", selector))
+			continue
+		}
+		setArg(i, index, name, value, true)
+	}
+	out := make([]any, len(entries))
+	for i := range entries {
+		if len(argsByIndex[i]) == 0 {
+			out[i] = entries[i].Source
+			continue
+		}
+		items := make(yaml.MapSlice, 0, len(argsByIndex[i]))
+		for name, arg := range argsByIndex[i] {
+			items = append(items, yaml.MapItem{Key: name, Value: arg.value})
+		}
+		entries[i].Args = sortMapSlice(items)
+		out[i] = entries[i]
+	}
+	return out
+}
+
+func sbxenvSplitKitArg(left string) (selector, name string, scoped bool) {
+	if idx := strings.Index(left, "."); idx > 0 {
+		return left[:idx], left[idx+1:], true
+	}
+	return "", left, false
+}
+
+func sbxenvMatchKit(refs []string, selector string) int {
+	for i, ref := range refs {
+		if ref == selector {
+			return i
+		}
+	}
+	for i, ref := range refs {
+		if SbxenvKitName(ref) == selector {
+			return i
+		}
+	}
+	return -1
+}
+
+// SbxenvKitName derives the name sbx uses to scope a kit argument: the last
+// path or URL segment, without a .git/.zip suffix or an OCI tag.
+func SbxenvKitName(ref string) string {
+	value := strings.TrimSpace(ref)
+	if strings.HasPrefix(value, "git+") {
+		value = strings.TrimPrefix(value, "git+")
+		target, fragment, _ := strings.Cut(value, "#")
+		for _, param := range strings.Split(fragment, "&") {
+			if dir, ok := strings.CutPrefix(param, "dir="); ok {
+				value = dir
+				return sbxenvLastSegment(value)
+			}
+		}
+		value = target
+	}
+	return sbxenvLastSegment(value)
+}
+
+func sbxenvLastSegment(value string) string {
+	value = strings.TrimRight(value, "/")
+	if i := strings.LastIndexByte(value, '/'); i >= 0 {
+		value = value[i+1:]
+	}
+	value = strings.TrimSuffix(value, ".git")
+	value = strings.TrimSuffix(value, ".zip")
+	if i := strings.LastIndexByte(value, ':'); i >= 0 {
+		value = value[:i]
+	}
+	return value
+}
+
+func sortMapSlice(items yaml.MapSlice) yaml.MapSlice {
+	out := append(yaml.MapSlice(nil), items...)
+	sort.SliceStable(out, func(i, j int) bool {
+		return fmt.Sprint(out[i].Key) < fmt.Sprint(out[j].Key)
+	})
+	return out
+}
+
+func sbxenvEnv(spec Spec, report *[]string) yaml.MapSlice {
+	vars := spec.Env()
+	if len(vars) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(vars))
+	for key := range vars {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	env := make(yaml.MapSlice, 0, len(keys))
+	for _, key := range keys {
+		if vars[key] == "" {
+			sbxenvUnsupported(report, fmt.Sprintf("environment.variables[%s]", key), "a bare key takes its value from the host environment")
+			continue
+		}
+		env = append(env, yaml.MapItem{Key: key, Value: vars[key]})
+	}
+	if len(env) == 0 {
+		return nil
+	}
+	return env
+}
+
+func sbxenvPortsFrom(publish []string, report *[]string) []SbxenvPort {
+	var ports []SbxenvPort
+	for i, raw := range publish {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		port, err := ParseSbxenvPort(raw)
+		if err != nil {
+			sbxenvUnsupported(report, fmt.Sprintf("create.publish[%d] (%s)", i, raw), err.Error())
+			continue
+		}
+		ports = append(ports, port)
+	}
+	return ports
+}
+
+// ParseSbxenvPort reads one `[[HOST_IP:]HOST_PORT:]SANDBOX_PORT[/PROTOCOL]`
+// value, the syntax `sbx create -p` accepts.
+func ParseSbxenvPort(raw string) (SbxenvPort, error) {
+	spec := strings.TrimSpace(raw)
+	protocol := ""
+	if slash := strings.LastIndex(spec, "/"); slash >= 0 {
+		protocol = strings.ToLower(strings.TrimSpace(spec[slash+1:]))
+		spec = strings.TrimSpace(spec[:slash])
+		if !sbxenvProtocols[protocol] {
+			return SbxenvPort{}, fmt.Errorf("unsupported protocol %q", protocol)
+		}
+	}
+	parts := strings.Split(spec, ":")
+	if len(parts) > 2 {
+		return SbxenvPort{}, errors.New("a host IP binding cannot be expressed")
+	}
+	var host, sandbox int
+	var err error
+	switch len(parts) {
+	case 1:
+		sandbox, err = sbxenvPortNumber(parts[0], "sandbox")
+	case 2:
+		host, err = sbxenvPortNumber(parts[0], "host")
+		if err == nil {
+			sandbox, err = sbxenvPortNumber(parts[1], "sandbox")
+		}
+	default:
+		return SbxenvPort{}, errors.New("empty port")
+	}
+	if err != nil {
+		return SbxenvPort{}, err
+	}
+	return SbxenvPort{Sandbox: sandbox, Host: host, Protocol: protocol}, nil
+}
+
+func sbxenvPortNumber(raw, kind string) (int, error) {
+	value := strings.TrimSpace(raw)
+	n, err := strconv.Atoi(value)
+	if err != nil {
+		return 0, fmt.Errorf("invalid %s port %q", kind, value)
+	}
+	if n < 1 || n > 65535 {
+		return 0, fmt.Errorf("%s port %d out of range (1-65535)", kind, n)
+	}
+	return n, nil
+}
+
+func sbxenvUnsupported(report *[]string, field, detail string) {
+	line := field + " cannot be expressed in sbxenv.yaml"
+	if detail != "" {
+		line += " (" + detail + ")"
+	}
+	*report = append(*report, line)
+}
+
+func sbxenvRelativeSource(source string) bool {
+	return strings.HasPrefix(source, "./") || strings.HasPrefix(source, "../") ||
+		source == "." || source == ".." || strings.HasSuffix(source, ".zip")
+}
+
+// hasLegacySpecFields reports whether spec carries kit-only fields that
+// sbxenv.yaml cannot represent and therefore still need spec.yaml on disk.
+func hasLegacySpecFields(spec Spec) bool {
+	if spec.Description != "" || spec.SourceURL != "" {
+		return true
+	}
+	if spec.Sandbox != nil {
+		return true
+	}
+	if len(spec.Ports) > 0 || len(spec.Credentials) > 0 || len(spec.Arguments) > 0 {
+		return true
+	}
+	if spec.Setup != nil && (len(spec.Setup.Install) > 0 || len(spec.Setup.Startup) > 0 || len(spec.Setup.Files) > 0) {
+		return true
+	}
+	if spec.Permissions != nil && spec.Permissions.Network != nil &&
+		(len(spec.Permissions.Network.Allow) > 0 || len(spec.Permissions.Network.Deny) > 0) {
+		return true
+	}
+	for _, val := range spec.Env() {
+		if val == "" {
+			return true
+		}
+	}
+	return false
+}

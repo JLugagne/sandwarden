@@ -1,11 +1,5 @@
 package desktop
 
-import (
-	"strings"
-
-	"github.com/JLugagne/sandwarden/internal/fleet"
-)
-
 // CreateSandboxRequest mirrors the create form payload.
 type CreateSandboxRequest struct {
 	Agent         string            `json:"agent"`
@@ -18,7 +12,6 @@ type CreateSandboxRequest struct {
 	Kits          []string          `json:"kits"`
 	Profiles      []string          `json:"profiles"`
 	Caches        []string          `json:"caches"`
-	Skills        []SkillRefRequest `json:"skills"`
 	RunArgs       string            `json:"run_args"`
 	Mounts        []MountRequest    `json:"mounts"`
 	Publish       []string          `json:"publish"`
@@ -159,36 +152,11 @@ type ReapplyResult struct {
 	Errors  []string `json:"errors"`
 }
 
-// SkillStoreRequest mirrors the skill store form payload.
-type SkillStoreRequest struct {
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	URL         string `json:"url"`
-	Ref         string `json:"ref"`
-	Auth        string `json:"auth"`
-}
-
 // ProfileMountRequest is the default profile mount payload.
 type ProfileMountRequest struct {
 	HostPath   string `json:"host_path"`
 	TargetPath string `json:"target_path"`
 	ReadOnly   bool   `json:"read_only"`
-}
-
-// SkillRefRequest identifies one catalog item by store slug, kind and name.
-type SkillRefRequest struct {
-	Store string `json:"store"`
-	Kind  string `json:"kind"`
-	Name  string `json:"name"`
-}
-
-// SkillRefToFleet maps the binding payload onto the fleet reference.
-func (r SkillRefRequest) SkillRefToFleet() fleet.SkillRef {
-	return fleet.SkillRef{
-		Store: strings.TrimSpace(r.Store),
-		Kind:  strings.TrimSpace(r.Kind),
-		Name:  strings.TrimSpace(r.Name),
-	}
 }
 
 // ImportSandboxesRequest is the bulk import payload: an empty names list

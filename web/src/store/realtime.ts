@@ -17,8 +17,7 @@ export const queryKeys = {
   traffic: ["traffic"] as const,
   policyRules: ["policy-rules"] as const,
   caches: ["caches"] as const,
-  skillStores: ["skill-stores"] as const,
-  skillItems: ["skill-items"] as const,
+  skills: ["skills"] as const,
   kitStores: ["kit-stores"] as const,
   kitItems: ["kit-items"] as const,
   templates: ["templates"] as const,
@@ -78,9 +77,7 @@ export function applyEvent(client: QueryClient, event: EventEnvelope): void {
       client.setQueryData(queryKeys.caches, (data as FleetCache[]).map(cacheView));
       return;
     case "skills":
-      client.setQueryData(queryKeys.skillStores, data);
-      client.invalidateQueries({ queryKey: queryKeys.skillItems });
-      client.invalidateQueries({ queryKey: queryKeys.profiles });
+      client.invalidateQueries({ queryKey: queryKeys.skills });
       return;
     default:
       return;

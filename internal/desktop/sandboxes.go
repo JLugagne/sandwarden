@@ -67,9 +67,6 @@ func (d *Desktop) CreateSandbox(req CreateSandboxRequest) (string, error) {
 		RunArgs:      strings.TrimSpace(req.RunArgs),
 		AttachCaches: req.AttachCaches,
 	}
-	for _, skill := range req.Skills {
-		create.Skills = append(create.Skills, skill.SkillRefToFleet())
-	}
 	for _, mount := range req.Mounts {
 		if strings.TrimSpace(mount.Path) == "" {
 			continue

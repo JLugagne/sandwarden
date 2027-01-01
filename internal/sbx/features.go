@@ -43,6 +43,19 @@ var featureTable = []Feature{
 	{ID: FeatureSbxPort, Label: "sbx port ls/publish/unpublish", MinVersion: "v0.54.0"},
 }
 
+// MinSupportedVersion is the minimum sbx version this sandwarden release targets.
+// Older versions may lack persistent mounts, `sbx port`, `sbx skills` or `sbx env`.
+const MinSupportedVersion = "v0.54.0"
+
+// CheckMinVersion returns an error if a known version is older than
+// MinSupportedVersion. An unknown version is allowed so dev builds are not blocked.
+func CheckMinVersion(v Version) error {
+	if v.AtLeast(MinSupportedVersion) {
+		return nil
+	}
+	return fmt.Errorf("sandwarden requires sbx %s or later; installed sbx is %s", MinSupportedVersion, v)
+}
+
 // Features returns the feature table. The slice is a copy: callers may sort or
 // truncate it freely.
 func Features() []Feature {

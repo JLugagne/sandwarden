@@ -1,10 +1,11 @@
 # sbx compatibility
 
-sandwarden drives the `sbx` CLI. A few create options and flags were added over several
-sandbox releases, so a config that works on a recent sbx can fail on an older one with an
-obscure "unknown flag" error. sandwarden reads the installed versions (`sbx version --json`)
-and reports which features that version cannot run, instead of letting `sbx` reject the
-command.
+sandwarden requires **sbx v0.54.0 or newer** (`MinSupportedVersion`). It drives the `sbx` CLI
+and relies on `sbx v0.54+` features such as persistent mounts across stop/start. A few create
+options and flags were added over several sandbox releases, so a config that works on a recent sbx
+can fail on an older one with an obscure "unknown flag" error. sandwarden reads the installed
+versions (`sbx version --json`) and reports which features that version cannot run, instead of
+letting `sbx` reject the command.
 
 ## Client and daemon versions
 

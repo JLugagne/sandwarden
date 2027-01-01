@@ -25,9 +25,6 @@ import * as sbx$0 from "../sbx/models.js";
 import * as search$0 from "../search/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
-import * as store$0 from "../store/models.js";
-// eslint-disable-next-line @typescript-eslint/ban-ts-comment
-// @ts-ignore: Unused imports
 import * as terminal$0 from "../terminal/models.js";
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
@@ -56,13 +53,6 @@ export function AddProfileMount(profileSlug: string, req: $models.ProfileMountRe
 }
 
 /**
- * AddProfileSkillItem selects a catalog item on a profile.
- */
-export function AddProfileSkillItem(profileSlug: string, ref: $models.SkillRefRequest): $CancellablePromise<void> {
-    return $Call.ByID(159872622, profileSlug, ref);
-}
-
-/**
  * AddRule appends an allow/deny pattern to a profile.
  */
 export function AddRule(slug: string, req: $models.RuleRequest): $CancellablePromise<void> {
@@ -75,6 +65,13 @@ export function AddRule(slug: string, req: $models.RuleRequest): $CancellablePro
  */
 export function AddRules(slug: string, req: $models.RulesRequest): $CancellablePromise<void> {
     return $Call.ByID(830208374, slug, req);
+}
+
+/**
+ * AddSkills installs skills from a Git repository URL or GitHub owner/repo shorthand.
+ */
+export function AddSkills(repo: string, names: string[] | null, force: boolean): $CancellablePromise<void> {
+    return $Call.ByID(4163709957, repo, names, force);
 }
 
 /**
@@ -127,13 +124,6 @@ export function AttachCache(name: string, cacheSlug: string): $CancellablePromis
  */
 export function AttachKit(name: string, ref: string, kitArgs: string[] | null): $CancellablePromise<app$0.KitAddResult> {
     return $Call.ByID(4277206571, name, ref, kitArgs);
-}
-
-/**
- * AttachSkillItem selects a catalog item directly on a sandbox.
- */
-export function AttachSkillItem(name: string, ref: $models.SkillRefRequest): $CancellablePromise<void> {
-    return $Call.ByID(29893609, name, ref);
 }
 
 /**
@@ -197,13 +187,6 @@ export function CreateSandbox(req: $models.CreateSandboxRequest): $CancellablePr
 }
 
 /**
- * CreateSkillStore registers, checks out and discovers a skill store.
- */
-export function CreateSkillStore(req: $models.SkillStoreRequest): $CancellablePromise<app$0.SkillStoreView> {
-    return $Call.ByID(284057750, req);
-}
-
-/**
  * DeleteCache removes a shared cache definition and detaches it everywhere.
  */
 export function DeleteCache(slug: string): $CancellablePromise<void> {
@@ -232,13 +215,6 @@ export function DeleteSandbox(name: string, force: boolean, purgeConfig: boolean
 }
 
 /**
- * DeleteSkillStore forgets a skill store, its checkout and its catalog.
- */
-export function DeleteSkillStore(slug: string): $CancellablePromise<void> {
-    return $Call.ByID(544048789, slug);
-}
-
-/**
  * DetachCache revokes a direct cache attachment from a sandbox.
  */
 export function DetachCache(name: string, cacheSlug: string): $CancellablePromise<void> {
@@ -257,13 +233,6 @@ export function DetachProfileCache(name: string, cacheSlug: string): $Cancellabl
  */
 export function DetachProfileMount(name: string, hostPath: string, targetPath: string): $CancellablePromise<void> {
     return $Call.ByID(2508477465, name, hostPath, targetPath);
-}
-
-/**
- * DetachSkillItem drops a direct selection from a sandbox.
- */
-export function DetachSkillItem(name: string, ref: $models.SkillRefRequest): $CancellablePromise<void> {
-    return $Call.ByID(2772222383, name, ref);
 }
 
 /**
@@ -313,6 +282,13 @@ export function ImportSandboxes(req: $models.ImportSandboxesRequest): $Cancellab
  */
 export function ImportSecrets(req: $models.ImportSecretsRequest): $CancellablePromise<string> {
     return $Call.ByID(3098023610, req);
+}
+
+/**
+ * ImportSkills imports skills from supported local coding agent directories.
+ */
+export function ImportSkills(dryRun: boolean, force: boolean): $CancellablePromise<string> {
+    return $Call.ByID(2459196947, dryRun, force);
 }
 
 /**
@@ -373,18 +349,10 @@ export function ListSecrets(scope: string): $CancellablePromise<sbx$0.SecretList
 }
 
 /**
- * ListSkillItems returns the discovered items of one store, or all of them
- * when storeSlug is empty.
+ * ListSkills returns every skill installed in the global `sbx skills` store.
  */
-export function ListSkillItems(storeSlug: string): $CancellablePromise<store$0.SkillItem[] | null> {
-    return $Call.ByID(3147280427, storeSlug);
-}
-
-/**
- * ListSkillStores returns every registered skill store.
- */
-export function ListSkillStores(): $CancellablePromise<app$0.SkillStoreView[] | null> {
-    return $Call.ByID(969324587);
+export function ListSkills(): $CancellablePromise<sbx$0.NativeSkill[] | null> {
+    return $Call.ByID(1080887094);
 }
 
 /**
@@ -464,13 +432,6 @@ export function ReapplyCaches(name: string): $CancellablePromise<$models.Reapply
 }
 
 /**
- * ReconcileSkills converges the sandbox's .agents mounts.
- */
-export function ReconcileSkills(name: string): $CancellablePromise<app$0.SkillReconcileResult> {
-    return $Call.ByID(361613106, name);
-}
-
-/**
  * RecreateSandbox deletes and recreates a sandbox from its files as a job.
  */
 export function RecreateSandbox(name: string, jobID: string): $CancellablePromise<string> {
@@ -482,13 +443,6 @@ export function RecreateSandbox(name: string, jobID: string): $CancellablePromis
  */
 export function RefreshKitStore(slug: string): $CancellablePromise<app$0.KitStoreView> {
     return $Call.ByID(3312291690, slug);
-}
-
-/**
- * RefreshSkillStore re-runs the checkout and discovery.
- */
-export function RefreshSkillStore(slug: string): $CancellablePromise<app$0.SkillStoreView> {
-    return $Call.ByID(1436103669, slug);
 }
 
 /**
@@ -528,13 +482,6 @@ export function RemoveProfileMount(profileSlug: string, hostPath: string, target
 }
 
 /**
- * RemoveProfileSkillItem drops a selection from a profile.
- */
-export function RemoveProfileSkillItem(profileSlug: string, ref: $models.SkillRefRequest): $CancellablePromise<void> {
-    return $Call.ByID(855797425, profileSlug, ref);
-}
-
-/**
  * RemoveRegistrySecret deletes registry pull credentials for one host.
  */
 export function RemoveRegistrySecret(scope: string, host: string): $CancellablePromise<void> {
@@ -553,6 +500,13 @@ export function RemoveRule(slug: string, req: $models.RuleRequest): $Cancellable
  */
 export function RemoveSecret(scope: string, name: string): $CancellablePromise<void> {
     return $Call.ByID(1612390584, scope, name);
+}
+
+/**
+ * RemoveSkills removes one or more installed skills from `sbx skills`.
+ */
+export function RemoveSkills(names: string[] | null): $CancellablePromise<void> {
+    return $Call.ByID(1512521438, names);
 }
 
 /**
@@ -742,10 +696,10 @@ export function UpdateProfile(slug: string, req: $models.ProfileRequest): $Cance
 }
 
 /**
- * UpdateSkillStore rewrites a skill store registration.
+ * UpdateSkills updates all repository-installed skills, or only the named ones.
  */
-export function UpdateSkillStore(slug: string, req: $models.SkillStoreRequest): $CancellablePromise<app$0.SkillStoreView> {
-    return $Call.ByID(3957676007, slug, req);
+export function UpdateSkills(names: string[] | null): $CancellablePromise<void> {
+    return $Call.ByID(3662844063, names);
 }
 
 /**

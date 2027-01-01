@@ -4,7 +4,7 @@ sandwarden keeps every sandbox, profile, cache and git store registration as a f
 configuration directory. Files are the source of truth: this document is the field-by-field
 reference for them, and hand-editing them is a supported workflow.
 
-SQLite is only an index — discovered skill and kit catalogs, per-store sync state, and the ledger
+SQLite is only an index — discovered kit catalogs, per-store sync state, and the ledger
 of policy rules sandwarden installed. Deleting it forces a re-discovery and nothing else. Git
 store checkouts live in a per-user data directory, not in the configuration directory.
 
@@ -19,7 +19,7 @@ store checkouts live in a per-user data directory, not in the configuration dire
 - [create: the recorded create parameters](#create-the-recorded-create-parameters)
 - [sandwarden.yaml: profiles](#sandwardenyaml-profiles)
 - [sandwarden.yaml: caches](#sandwardenyaml-caches)
-- [Skills, commands and store registrations](#skills-commands-and-store-registrations)
+- [Kit store registrations](#kit-store-registrations)
 - [Mounts and opt-outs](#mounts-and-opt-outs)
 - [Slugs and canonical names](#slugs-and-canonical-names)
 - [~ expansion for host paths](#-expansion-for-host-paths)
@@ -38,10 +38,10 @@ store checkouts live in a per-user data directory, not in the configuration dire
 | Sandbox | `<config>/sandboxes/<slug>/` |
 | Profile | `<config>/profiles/<slug>/` |
 | Cache | `<config>/caches/<slug>/` |
-| Skill / kit store registration | `<config>/stores/skills/<slug>.yaml`, `<config>/stores/kits/<slug>.yaml` |
+| Kit store registration | `<config>/stores/kits/<slug>.yaml` |
 | Global preferences | `<config>/config.yaml` |
 | Cross-process lock | `<config>/.lock` (see [Cross-process locking](locking.md)) |
-| Store checkouts (data, not truth) | `$XDG_DATA_HOME/sandwarden/skill-stores/<slug>/`, `$XDG_DATA_HOME/sandwarden/kit-stores/<slug>/` |
+| Kit store checkouts (data, not truth) | `$XDG_DATA_HOME/sandwarden/kit-stores/<slug>/` |
 | Index and ledger | `$XDG_STATE_HOME/sandwarden/sandwarden.db` |
 
 ## Directory layout
@@ -51,27 +51,27 @@ store checkouts live in a per-user data directory, not in the configuration dire
   config.yaml                        # global preferences (terminal launcher, notifications)
   sandboxes/
     my-vm/
-      spec.yaml                      # sbx kit: requires, environment, ports, permissions
-      sandwarden.yaml                # canonical name, create params, profiles, caches, skills, mounts, run args
+      sbxenv.yaml                    # primary sandbox config (agent, kits, workspace, env, ports)
+      sandwarden.yaml                # slim delta: profiles, caches, mounts, run args, create extras
   profiles/
     web-dev/
       spec.yaml                      # permissions.network.allow/deny = the profile rules
-      sandwarden.yaml                # default/global flags, mounts, caches, skills
+      sandwarden.yaml                # default/global flags, mounts, caches
   caches/
     go-mod-cache/
       sandwarden.yaml                # hostPath, targetPath, readOnly, autoAttach, enabled
   stores/
-    skills/
-      anthropics-skills.yaml         # git store registration (url, ref, auth)
     kits/
       acme-kits.yaml
   .lock
 ```
 
-The split is the same everywhere: `spec.yaml` is the part sbx can express as a kit, and
-`sandwarden.yaml` holds what kits cannot express (canonical names, create parameters, profile
-mounts, caches, skills, opt-outs, run arguments). A cache directory contains only
-`sandwarden.yaml`: a cache is a host bind mount, which no kit can express.
+For sandboxes, `sbxenv.yaml` is the primary format alongside the slim `sandwarden.yaml` delta for
+what `sbxenv.yaml` cannot express (profiles, caches, mounts, opt-outs, run arguments and extra
+create parameters). Legacy `spec.yaml` sandbox directories are still loaded as a fallback and can
+be converted with `sandwarden migrate`. For profiles, `spec.yaml` holds the network rules in kit
+format and `sandwarden.yaml` holds the rest. A cache directory contains only `sandwarden.yaml`: a
+cache is a host bind mount, which no kit can express.
 
 Sandwarden creates the standard subdirectories when it opens the configuration directory. Any
 other file in an entity directory is ignored.
@@ -88,9 +88,11 @@ other file in an entity directory is ignored.
 
 ## How files are read and written
 
-- A sandbox or profile directory **must contain both** `spec.yaml` and `sandwarden.yaml`; if either
-  is missing or invalid, the entity is skipped for that reload and the error is reported (by
-  `sandwarden status`, and in the GUI). A cache needs only `sandwarden.yaml`.
+- A sandbox directory uses `sbxenv.yaml` (primary) or legacy `spec.yaml` (fallback) alongside
+  `sandwarden.yaml`; run `sandwarden migrate` to convert legacy sandboxes. A profile directory
+  **must contain both** `spec.yaml` and `sandwarden.yaml`; if either is missing or invalid, the
+  entity is skipped for that reload and the error is reported (by `sandwarden status`, and in the
+  GUI). A cache needs only `sandwarden.yaml`.
 - Decoding is **strict**: an unknown YAML key is an error, not a silently ignored field. A typo
   such as `optouts:` instead of `optOuts:` makes the sandbox disappear from the fleet until it is
   fixed.
@@ -143,12 +145,11 @@ long high-entropy tokens) from the create form or `sandwarden create --env`: kee
 value with `sbx secret`. `sandwarden doctor` scans existing spec files for likely secrets and
 never prints the values; see [secrets.md](secrets.md).
 
-Note that **recording a create rebuilds `spec.yaml`**. When sandwarden creates a sandbox — the GUI
-create form, `sandwarden create`, or `sandwarden run` on a sandbox that is absent from the daemon —
-it writes a spec containing only `displayName`, `requires.agent`, `environment.variables` and
-`permissions.network.deny`; any other field you hand-wrote in the spec is dropped. Sidecar-only
-edits (mounts, caches, skills, profiles, opt-outs, run arguments) and `recreate` keep the spec as
-it is.
+Note that **recording a create rebuilds `sbxenv.yaml` (or `spec.yaml` for legacy configs)**. When
+sandwarden creates a sandbox — the GUI create form, `sandwarden create`, or `sandwarden run` on a
+sandbox that is absent from the daemon — it writes the spec/env from the create request; any other
+field you hand-wrote in it is dropped. Sidecar-only edits (mounts, caches, profiles, opt-outs, run
+arguments) and `recreate` keep the file as it is.
 
 ## sandwarden.yaml: sandboxes
 
@@ -159,10 +160,6 @@ create:                     # recorded create parameters (see below)
   memory: 8g
 profiles: [web-dev]         # profile slugs
 caches: [go-mod-cache]      # cache slugs attached directly to this sandbox
-skills:                     # catalog items attached directly to this sandbox
-  - store: anthropics-skills
-    kind: command
-    name: review
 mounts:                     # direct host bind mounts
   - hostPath: /home/you/data
     targetPath: /data
@@ -179,9 +176,8 @@ optOuts:                    # inherited items this sandbox detached
 | --- | --- | --- | --- |
 | `sandbox` | string | `spec.displayName` | Canonical sandboxd name. The directory slug may differ from it. |
 | `create` | mapping | absent | Parameters the sandbox was created with, so it can be recreated. See the next section. |
-| `profiles` | list of slugs | empty | Profiles whose rules, mounts, caches and skills this sandbox inherits. Missing slugs produce an apply warning. |
+| `profiles` | list of slugs | empty | Profiles whose rules, mounts and caches this sandbox inherits. Missing slugs produce an apply warning. |
 | `caches` | list of slugs | empty | Caches attached directly, in addition to the ones profiles provide. A direct entry wins over an opt-out. |
-| `skills` | list of `SkillRef` | empty | Catalog items attached directly. See [Skills, commands and store registrations](#skills-commands-and-store-registrations). |
 | `mounts` | list of `MountRef` | empty | Direct bind mounts. See [Mounts and opt-outs](#mounts-and-opt-outs). |
 | `runArgs` | string | empty | Arguments appended after `--` to the connect command (`sbx run --name <name> -- <runArgs>`). |
 | `optOuts.mounts` | list of strings | empty | Keys of profile mounts to leave detached. |
@@ -227,10 +223,9 @@ rules; its sidecar carries everything else.
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `default` | bool | `false` | New sandboxes created through sandwarden get this profile appended to their `profiles:` list. At most one default is kept by the GUI/CLI; if hand-written files set several, the alphabetically first slug wins. |
-| `global` | bool | `false` | The profile applies to every sandbox in the daemon, referenced or not, including sandboxes with no config directory. Its mounts, caches and skills are inherited too. |
+| `global` | bool | `false` | The profile applies to every sandbox in the daemon, referenced or not, including sandboxes with no config directory. Its mounts and caches are inherited too. |
 | `mounts` | list of `MountRef` | empty | Bind mounts every covered sandbox inherits. |
 | `caches` | list of slugs | empty | Caches every covered sandbox inherits. |
-| `skills` | list of `SkillRef` | empty | Catalog items every covered sandbox inherits. |
 
 A sandbox's effective profiles are its `profiles:` slugs plus every `global` profile,
 deduplicated. The profile's allow/deny patterns are compiled into sandbox-scoped `sandboxd` policy
@@ -257,15 +252,17 @@ Caches declared by a profile are inherited by the sandboxes that profile covers;
 a sandbox's `caches:` are attached directly. The merged set is deduplicated by slug, minus the
 sandbox's `optOuts.caches`, and only entries whose definition is `enabled` are mounted.
 
-## Skills, commands and store registrations
+## Kit store registrations
 
-Skills and commands come from a git **store**. Registering a store creates
-`stores/skills/<slug>.yaml`:
+Skills are no longer configured per profile or per sandbox through git stores; sandwarden wraps the
+global native `sbx skills` store instead.
+
+Kit stores live in `stores/kits/<slug>.yaml` and provide a catalog for the create form:
 
 ```yaml
-name: Anthropic skills
-description: Official skills and commands
-url: https://github.com/anthropics/skills
+name: Acme kits
+description: Shared kit mixins
+url: https://github.com/acme/sbx-kits
 ref: main
 auth: ""
 ```
@@ -278,26 +275,9 @@ auth: ""
 | `ref` | string | empty (default branch) | Branch or tag to check out. |
 | `auth` | string | empty | `""` (public), or `ssh` to authenticate with the ssh-agent or the private keys of `~/.ssh`. |
 
-The store `slug` is the file name and the `kind` (`skill` or `kit`) is the registry
-(`stores/skills/`, `stores/kits/`); neither is written in the file. The catalog of items is
-discovered from the checkout and cached in SQLite — it is an index, not truth. A selected item is
-referenced with `SkillRef`:
-
-| Key | Type | Meaning |
-| --- | --- | --- |
-| `store` | string | Slug of the skill store registration (the `.yaml` file name). |
-| `kind` | string | `skill` or `command`. |
-| `name` | string | Item name as discovered from the checkout. |
-
-In the sidecar the three are separate keys; on the CLI a direct attachment is written
-`--skill store:kind:name`, for example `--skill anthropics-skills:command:review`.
-
-A skill is mounted read-only at `/home/agent/.agents/skills/<name>`; a command is mounted
-read-only at `/home/agent/.agents/commands/<name>.md`. Two selected items that resolve to the same
-target are a conflict and are reported by `apply`; a reference whose store or item is missing is
-reported as an error and skipped. Mounts under those two directories that sandwarden no longer
-wants are unmounted during apply. Kit stores are a catalog for the create form only: nothing in a
-sidecar references a kit store.
+The store `slug` is the file name under `stores/kits/`; it is not written in the file. The catalog
+of items is discovered from the checkout and cached in SQLite — it is an index, not truth. Kit
+stores are a catalog for the create form only: nothing in a sidecar references a kit store.
 
 ## Mounts and opt-outs
 
@@ -426,9 +406,8 @@ Sandwarden compiles what it understands and applies it directly:
 | `spec.permissions.network.deny` | `--deny-network` at create. |
 | `create.networkPolicy` | Sandbox-scoped daemon rule after create: allow `**` for `open`, deny `**` for `closed`, nothing for `balanced`. |
 | `create.*` | `sbx create` flags (see [create](#create-the-recorded-create-parameters)). |
-| Profile and direct `mounts` | Bind mounts on the running sandbox. |
-| Caches (profile + direct, minus opt-outs, enabled only) | Bind mounts on the running sandbox. |
-| `skills` | Read-only mounts under `/home/agent/.agents/`. |
+| Profile and direct `mounts` | Bind mounts on the running sandbox (`sbx mount`/`sbx umount`, persisted across stop/start since `sbx v0.54+`). |
+| Caches (profile + direct, minus opt-outs, enabled only) | Bind mounts on the running sandbox (persisted across stop/start since `sbx v0.54+`). |
 | `runArgs` | Appended after `--` to the connect command. |
 
 Everything else in `spec.yaml` is carried for kit tooling but not applied: `sandbox.*`, `ports`,
@@ -450,10 +429,12 @@ ignores; sandwarden does not add it to `create.kits` itself.
   its files (this rewrites `spec.yaml` from the create request, see the note above), start it,
   apply it and attach. If it exists, start it and converge it.
 - `sandwarden start NAME`, `sandwarden apply [NAME...]` — converge a running sandbox onto its
-  files. `apply` reports an error if the sandbox is not running. Both re-apply profile rules,
-  profile and direct mounts, caches and skills, because bind mounts do not survive a restart.
-  Convergence is idempotent and per-item: a failing item is reported and the pass continues.
-- `sandwarden watch` keeps converging in the background.
+  files. `apply` reports an error if the sandbox is not running. Both apply profile rules,
+  profile and direct mounts, and caches. Since `sbx v0.54+`, `sbx mount`/`sbx umount` persist
+  across stop/start. Convergence is idempotent and per-item: a failing item is reported and the
+  pass continues.
+- `sandwarden migrate` converts legacy `spec.yaml` sandbox configs to `sbxenv.yaml` + slim
+  `sandwarden.yaml`.
 - `sandwarden rm NAME` removes the sandbox from the daemon and **keeps its config directory**
   (`--purge` deletes it too), so `run` can recreate it identically.
 - `sandwarden import [SANDBOX...]` adopts daemon sandboxes into the config directory — every one
@@ -470,8 +451,8 @@ Recreate consequences:
   `permissions.network.deny` only take effect on recreate. Changing the `agent`, a workspace or a
   kit is flagged by `apply` as "recreate required"; CPU, memory and environment are not observable
   through `sbx inspect`, so they are not flagged.
-- Anything inside the sandbox filesystem that is not on a mount is lost. Workspaces, mounts,
-  caches and skills are restored from the files afterwards.
+- Anything inside the sandbox filesystem that is not on a mount is lost. Workspaces, mounts and
+  caches are restored from the files afterwards.
 - A sandbox marked `incomplete: true` is recreated from the recovered fields only, so its CPU,
   memory, environment, published ports, daemon profile and clone flag are not restored. `recreate`
   warns before proceeding when the config is incomplete.
@@ -550,10 +531,6 @@ profiles:
   - web-dev
 caches:
   - go-mod-cache
-skills:
-  - store: anthropics-skills
-    kind: command
-    name: review
 mounts:
   - hostPath: /home/you/data
     targetPath: /data
@@ -568,7 +545,7 @@ optOuts:
 
 This sandbox has 4 CPUs, 8g of memory, two workspaces (the second read-only), publishes port 3000,
 applies one external kit, inherits the `web-dev` profile's rules, attaches the `go-mod-cache` cache
-and a skill command directly, adds one direct mount, connects with `--model opus`, and opts out of
+directly, adds one direct mount, connects with `--model opus`, and opts out of
 the profile's `/home/you/src/shared:/shared` mount and its `npm-cache` cache.
 
 ### Profile example
@@ -601,10 +578,6 @@ mounts:
     readOnly: true
 caches:
   - npm-cache
-skills:
-  - store: anthropics-skills
-    kind: skill
-    name: pdf
 ```
 
 ### Cache example
@@ -624,31 +597,30 @@ enabled: true
 `hostPath` is expanded to `/home/you/go/pkg/mod`. Because the cache is `autoAttach`, new sandboxes
 created through sandwarden get `go-mod-cache` appended to their `caches:` list.
 
-### Store registration example
+### Kit store registration example
 
-`stores/skills/anthropics-skills.yaml`:
+`stores/kits/acme-kits.yaml`:
 
 ```yaml
-name: Anthropic skills
-description: Official skills and commands
-url: https://github.com/anthropics/skills
+name: Acme kits
+description: Shared kit mixins
+url: https://github.com/acme/sbx-kits
 ref: main
 ```
 
 ## Writing a sandbox by hand: checklist
 
 1. Pick a slug and create `sandboxes/<slug>/`.
-2. Write `spec.yaml` with `schemaVersion: "2"`, `kind: mixin`, `name: <slug>`,
-   `requires.agent: <agent>` and, optionally, environment variables and network deny patterns.
+2. Write `sbxenv.yaml` with `schemaVersion: 1`, `agent: <agent>` and, optionally, workspace, kits,
+   environment variables and ports. (Legacy `spec.yaml` is still accepted as a fallback and can be
+   converted with `sandwarden migrate`.)
 3. Write `sandwarden.yaml` with `sandbox: <canonical name>`. Add `create:`, `profiles:`, `caches:`,
-   `skills:`, `mounts:`, `runArgs:` and `optOuts:` as needed. Every key is camelCase; an unknown
-   key is an error.
-4. Make sure any profile and cache slugs you reference exist under `profiles/` and `caches/`, and
-   any skill store slug exists under `stores/skills/`.
+   `mounts:`, `runArgs:` and `optOuts:` as needed. Every key is camelCase; an unknown key is an
+   error.
+4. Make sure any profile and cache slugs you reference exist under `profiles/` and `caches/`.
 5. Check the files load: `sandwarden status` prints per-file config errors.
-6. Validate the kit half: `sandwarden validate <slug>` (or `sbx kit validate sandboxes/<slug>`).
-7. Run it: `sandwarden run "<canonical name>"`. `run` creates the sandbox if needed, starts it and
-   applies mounts, caches, skills and rules.
+6. Run it: `sandwarden run "<canonical name>"`. `run` creates the sandbox if needed, starts it and
+   applies mounts, caches and rules.
 
 ## See also
 

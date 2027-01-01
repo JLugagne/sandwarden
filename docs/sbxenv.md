@@ -1,5 +1,10 @@
 # Exporting a sandbox as sbxenv.yaml
 
+> **Note:** `sbxenv.yaml` is now sandwarden's primary sandbox configuration format alongside a slim
+> `sandwarden.yaml` delta (legacy `spec.yaml` configs are still loaded and can be converted with
+> `sandwarden migrate`). `sandwarden export --sbxenv` remains available for rendering standalone
+> `sbxenv.yaml` documents.
+
 `sbx env` is sbx's EXPERIMENTAL declarative environment command: it reads an `sbxenv.yaml`
 document describing an agent, mixin kits, a workspace, environment variables, secrets,
 MCP servers, published ports and host lifecycle commands, then plans, creates or removes

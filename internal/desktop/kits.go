@@ -20,12 +20,12 @@ func (d *Desktop) ListKitItems(storeSlug string) ([]app.KitItemView, error) {
 
 // CreateKitStore registers, checks out and discovers a kit repository.
 func (d *Desktop) CreateKitStore(req KitStoreRequest) (app.KitStoreView, error) {
-	return d.app.CreateKitStore(d.root, storeInput(SkillStoreRequest(req)))
+	return d.app.CreateKitStore(d.root, storeInput(req))
 }
 
 // UpdateKitStore rewrites a kit repository registration.
 func (d *Desktop) UpdateKitStore(slug string, req KitStoreRequest) (app.KitStoreView, error) {
-	return d.app.UpdateKitStore(d.root, slug, storeInput(SkillStoreRequest(req)))
+	return d.app.UpdateKitStore(d.root, slug, storeInput(req))
 }
 
 // DeleteKitStore forgets a kit repository, its checkout and its catalog.
@@ -54,4 +54,14 @@ func (d *Desktop) AttachKit(name, ref string, kitArgs []string) (app.KitAddResul
 		return app.KitAddResult{}, errors.New("kit reference is required")
 	}
 	return d.app.AttachKit(d.root, name, ref, cleanStrings(kitArgs), nil)
+}
+
+func storeInput(req KitStoreRequest) app.StoreInput {
+	return app.StoreInput{
+		Name:        req.Name,
+		Description: req.Description,
+		URL:         req.URL,
+		Ref:         req.Ref,
+		Auth:        req.Auth,
+	}
 }

@@ -17,21 +17,21 @@ func TestSearchFindsDiscoveredItemsAndTracksCatalogChanges(t *testing.T) {
 
 	dataHome := t.TempDir()
 	t.Setenv("XDG_DATA_HOME", dataHome)
-	checkout := filepath.Join(dataHome, "sandwarden", "skill-stores", "acme")
-	skillDir := filepath.Join(checkout, "skills", "deploy")
-	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+	checkout := filepath.Join(dataHome, "sandwarden", "kit-stores", "acme")
+	kitDir := filepath.Join(checkout, "kits", "deploy")
+	if err := os.MkdirAll(kitDir, 0o755); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("Roll out kubernetes workloads."), 0o644); err != nil {
-		t.Fatalf("write skill: %v", err)
+	if err := os.WriteFile(filepath.Join(kitDir, "spec.yaml"), []byte("name: deploy\ndescription: Roll out kubernetes workloads.\n"), 0o644); err != nil {
+		t.Fatalf("write spec: %v", err)
 	}
-	if _, err := a.Fleet.CreateStore(fleet.StoreReg{Kind: fleet.StoreSkills, Name: "acme", URL: "https://example.com/acme.git"}); err != nil {
+	if _, err := a.Fleet.CreateStore(fleet.StoreReg{Kind: fleet.StoreKits, Name: "acme", URL: "https://example.com/acme.git"}); err != nil {
 		t.Fatalf("create store: %v", err)
 	}
-	if err := a.Store.ReplaceSkillItems(ctx, "acme", []store.SkillItem{{Store: "acme", Kind: "skill", Name: "deploy", Description: "ship things", RelPath: "skills/deploy"}}); err != nil {
+	if err := a.Store.ReplaceKitItems(ctx, "acme", []store.KitItem{{Store: "acme", Kind: "mixin", Name: "deploy", Description: "ship things", RelPath: "kits/deploy"}}); err != nil {
 		t.Fatalf("replace items: %v", err)
 	}
-	if err := a.Store.SetStoreSync(ctx, "skill", "acme", "2026-09-16T00:00:00Z", ""); err != nil {
+	if err := a.Store.SetStoreSync(ctx, "kit", "acme", "2026-09-16T00:00:00Z", ""); err != nil {
 		t.Fatalf("mark synced: %v", err)
 	}
 
@@ -40,17 +40,17 @@ func TestSearchFindsDiscoveredItemsAndTracksCatalogChanges(t *testing.T) {
 		t.Fatalf("search: %v", err)
 	}
 	if len(results) != 1 || results[0].Name != "deploy" {
-		t.Fatalf("search missed the discovered skill: %+v", results)
+		t.Fatalf("search missed the discovered kit: %+v", results)
 	}
 
 	// A catalog change after the first search must invalidate the cached index.
-	if err := a.Store.ReplaceSkillItems(ctx, "acme", []store.SkillItem{
-		{Store: "acme", Kind: "skill", Name: "deploy", Description: "ship things", RelPath: "skills/deploy"},
-		{Store: "acme", Kind: "skill", Name: "rollback", Description: "revert releases", RelPath: "skills/rollback"},
+	if err := a.Store.ReplaceKitItems(ctx, "acme", []store.KitItem{
+		{Store: "acme", Kind: "mixin", Name: "deploy", Description: "ship things", RelPath: "kits/deploy"},
+		{Store: "acme", Kind: "mixin", Name: "rollback", Description: "revert releases", RelPath: "kits/rollback"},
 	}); err != nil {
 		t.Fatalf("replace items: %v", err)
 	}
-	if err := a.Store.SetStoreSync(ctx, "skill", "acme", "2026-09-16T00:00:01Z", ""); err != nil {
+	if err := a.Store.SetStoreSync(ctx, "kit", "acme", "2026-09-16T00:00:01Z", ""); err != nil {
 		t.Fatalf("mark synced: %v", err)
 	}
 	results, err = a.Search(ctx, "revert")

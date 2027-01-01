@@ -154,6 +154,16 @@ export interface MountInfo {
 }
 
 /**
+ * NativeSkill describes one skill installed in the global `sbx skills` store.
+ */
+export interface NativeSkill {
+    "name": string;
+    "description"?: string;
+    "source"?: string;
+    "path"?: string;
+}
+
+/**
  * PolicyActionResult is the daemon's per-action outcome. Error is set (and the
  * action failed) when the daemon rejected that action.
  */

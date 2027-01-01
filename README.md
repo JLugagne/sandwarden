@@ -4,8 +4,8 @@ A desktop control panel for **Docker Sandboxes**.
 
 sandwarden is a [Wails](https://v3.wails.io/) application (Go backend, React frontend) that drives the
 `sandboxd` daemon and the `sbx` CLI: it lists and manages sandboxes, compiles reusable network policy
-profiles, mounts shared caches and git-hosted agent skills, manages secrets, and surfaces the egress
-proxy log in real time.
+profiles, mounts shared caches, manages the global `sbx skills` store, manages secrets, and surfaces
+the egress proxy log in real time.
 
 There is no HTTP or websocket server: the UI runs inside the Wails webview and talks to the Go
 backend over in-process bindings and events. The app is never served to a browser.
@@ -18,17 +18,12 @@ backend over in-process bindings and events. The app is never served to a browse
   run an interactive terminal, and manage bind mounts.
 - **Profiles** — named allow/deny bundles compiled into sandbox-scoped `sandboxd` policy rules. A profile
   can be the *default* for new sandboxes and *global* to every sandbox. A profile is a whitelist **plus**
-  a selection of skills and commands.
-- **Skill stores** — register git repositories in the Anthropic plugin format (marketplace manifests, a
-  single plugin, or plain `skills/` and `commands/` directories). sandwarden clones them locally,
-  discovers every skill and command, and mounts the selected items read-only inside sandboxes at
-  `/home/agent/.agents/skills/<name>` and `/home/agent/.agents/commands/<name>.md`. Public
-  repositories clone anonymously, HTTPS URLs may embed credentials, and private marketplaces can
-  authenticate with your `~/.ssh` keys or ssh-agent through a per-store option. Mounts are reconciled
-  both ways (mounted and unmounted) on profile changes, sandbox start and periodic reconcile, with
-  per-item conflict and missing-source detection.
+  shared caches and mounts.
+- **Skills** — wraps the global native `sbx skills` store (no separate skill git stores or per-profile
+  skills/commands).
 - **Shared caches** — bind-mount host directories (Go module and build caches, npm, pnpm, yarn presets)
-  into sandboxes, shareable across them, auto-attached on creation and re-applied after a restart.
+  into sandboxes, shareable across them and auto-attached on creation. Since `sbx v0.54+`, mounts
+  persist across stop/start.
 - **Secrets** — manage service, registry and custom secrets through the `sbx` CLI, including
   import. sandwarden never writes secret values into a spec: the create form,
   `sandwarden create --env` and `--kit-arg` reject values that look like credentials (known prefixes
@@ -37,10 +32,10 @@ backend over in-process bindings and events. The app is never served to a browse
 - **Traffic** — live egress proxy allow/deny log per sandbox, native desktop notifications for newly
   blocked hosts, and ad-hoc policy actions.
 - **Search** — Ctrl/Cmd+K opens a BM25 search over fleet configuration and catalogs: sandboxes
-  (including stopped ones), profiles, shared caches, and the discovered skill, command and kit
-  items, with deep links that open or highlight the hit.
-- **Raw config viewer** — inspect a sandbox or profile's `spec.yaml` and `sandwarden.yaml`
-  read-only (syntax coloring, line numbers, copy), with per-file parse errors shown.
+  (including stopped ones), profiles, shared caches, and kit items, with deep links that open or
+  highlight the hit.
+- **Raw config viewer** — inspect a sandbox or profile's `sbxenv.yaml` (or legacy `spec.yaml`) and
+  `sandwarden.yaml` read-only (syntax coloring, line numbers, copy), with per-file parse errors shown.
 - **Settings** — connection health, shared caches and notification preferences.
 
 ## Architecture
@@ -52,20 +47,20 @@ internal/cli         headless sandwarden commands (cobra) wrapping sbx
 internal/desktop     Wails binding surface (each exported method becomes a typed TS binding)
 internal/fleet       filesystem-backed configuration (the source of truth)
 internal/sbx         sandboxd client (unix-socket JSON API + sbx CLI)
-internal/store       SQLite index: discovered catalogs and the applied-rules ledger
-internal/skills      git checkout and Anthropic plugin-format discovery
+internal/store       SQLite index: discovered kit catalogs and the applied-rules ledger
 web/                 React 19 + Vite + TanStack Query UI (web/src/bindings is generated)
 ```
 
 - Realtime updates flow through one Wails event channel (`hub:event`).
-- Every sandbox, profile and cache is a **file**: a valid sbx kit `spec.yaml` plus a
-  `sandwarden.yaml` sidecar. Files are the source of truth; SQLite only caches discovered
-  catalogs and tracks the policy rules sandwarden applied. Skill checkouts live in a
-  per-user data directory (see [Configuration](#configuration)).
+- Every sandbox is a **directory**: an `sbxenv.yaml` primary config plus a slim `sandwarden.yaml`
+  delta (legacy `spec.yaml` sandboxes are still loaded and can be converted with
+  `sandwarden migrate`). Profiles and caches are files too. Files are the source of truth; SQLite
+  only caches discovered kit catalogs and tracks the policy rules sandwarden applied. Kit store
+  checkouts live in a per-user data directory (see [Configuration](#configuration)).
 - The same binary is a CLI: `sandwarden run`, `start`, `stop`, `restart`, `rm`, `apply`,
-  `create`, `recreate`, `status`, `validate`, `import`, `export`, `kit add`, `doctor`,
-  `setup`, `watch` and a raw `sandwarden sbx …` passthrough. Every mutating command applies
-  the files, so mounts and rules survive restarts even without the GUI.
+  `create`, `recreate`, `status`, `validate`, `import`, `export`, `migrate`, `kit add`, `doctor`,
+  and a raw `sandwarden sbx …` passthrough. Every mutating command applies the files, and since
+  `sbx v0.54+` bind mounts persist across stop/start.
 
 ## Requirements
 
@@ -75,8 +70,9 @@ web/                 React 19 + Vite + TanStack Query UI (web/src/bindings is ge
   installed for the plain binary (Debian/Ubuntu: `libgtk-3-0 libwebkit2gtk-4.1-0`), or macOS.
   Native notifications need an `.app` bundle, so the standalone macOS binary logs that they are
   disabled and runs without them.
-- Docker Sandboxes installed on the host: the `sandboxd` daemon (unix socket) and the `sbx` CLI on
-  `PATH` (or `SBX_BINARY` pointing at it).
+- Docker Sandboxes **v0.54.0 or newer** installed on the host: the `sandboxd` daemon (unix socket)
+  and the `sbx` CLI on `PATH` (or `SBX_BINARY` pointing at it). `sbx v0.54+` adds persistent bind
+  mounts across stop/start and `sbx port`.
 
 **Build**
 
@@ -254,38 +250,34 @@ regenerated with `make bindings`.
 | `-config` | `SANDWARDEN_CONFIG_DIR` | `~/.config/sandwarden` (or `$XDG_CONFIG_HOME/sandwarden`) |
 | `-db` | `XDG_STATE_HOME` | `~/.local/state/sandwarden/sandwarden.db` |
 | | `SBX_BINARY` | `sbx` found on `PATH` |
-| | `XDG_DATA_HOME` | store checkouts under `~/.local/share/sandwarden/{skill,kit}-stores/<slug>/` |
+| | `XDG_DATA_HOME` | kit store checkouts under `~/.local/share/sandwarden/kit-stores/<slug>/` |
 
 ## Declarative files
 
-The configuration directory is the source of truth. Every entity is a directory with a
-kit-format `spec.yaml` (validated by `sbx kit validate`, passable to `sbx create --kit`)
-and a `sandwarden.yaml` sidecar for what kits cannot express:
+The configuration directory is the source of truth. Sandboxes use `sbxenv.yaml` as their primary
+configuration plus a slim `sandwarden.yaml` delta for fields `sbxenv.yaml` cannot express (legacy
+`spec.yaml` sandboxes are still loaded as a fallback and can be converted with
+`sandwarden migrate`). Profiles use a kit-format `spec.yaml` plus a `sandwarden.yaml` sidecar:
 
 ```
 config.yaml                        # global preferences (terminal launcher, notifications)
-sandboxes/<slug>/spec.yaml         # requires.agent, environment, ports, permissions
-sandboxes/<slug>/sandwarden.yaml   # canonical name, create params, profiles, caches, skills, mounts, run args
+sandboxes/<slug>/sbxenv.yaml       # primary sandbox config (agent, kits, workspace, env, ports)
+sandboxes/<slug>/sandwarden.yaml   # slim delta: profiles, caches, mounts, run args, create extras
 profiles/<slug>/spec.yaml          # permissions.network allow/deny = the profile rules
-profiles/<slug>/sandwarden.yaml    # default/global flags, mounts, caches, skills
+profiles/<slug>/sandwarden.yaml    # default/global flags, mounts, caches
 caches/<slug>/sandwarden.yaml      # host path, target, read-only, auto-attach, enabled
-stores/skills/<slug>.yaml          # git store registrations (url, ref, auth)
-stores/kits/<slug>.yaml
+stores/kits/<slug>.yaml            # git kit store registrations (url, ref, auth)
 ```
 
-The complete field-by-field reference for the `spec.yaml`/`sandwarden.yaml` schema, slugs and
-canonical names, skill/cache references, opt-outs, `create:` parameters and the `incomplete`
-marker is in [docs/configuration.md](docs/configuration.md).
+The complete field-by-field reference for the configuration schema, slugs and canonical names,
+cache references, opt-outs, `create:` parameters and the `incomplete` marker is in
+[docs/configuration.md](docs/configuration.md).
 
-Starting a sandbox — from the GUI or with `sandwarden start` — re-applies its profile
-rules, profile and direct mounts, caches and skill mounts, because bind mounts do not
-survive a restart. `sandwarden run <sandbox>` goes further: it creates the sandbox from
-its files if it no longer exists, starts it, applies everything and attaches.
-`sandwarden watch` keeps converging in the background (including sandboxes started with
-a raw `sbx start`). It stays opt-in: run it in a terminal, or install it as a per-user
-autostart service with `sandwarden setup` (systemd --user on Linux, launchd on macOS),
-inspect it with `sandwarden setup status`, remove it with `sandwarden setup uninstall`.
-See [docs/service.md](docs/service.md) for the trade-off, unit paths and logs.
+Starting a sandbox — from the GUI or with `sandwarden start` — applies its profile rules, profile
+and direct mounts, and caches. Since `sbx v0.54+`, `sbx mount`/`sbx umount` persist across
+stop/start, so no background watcher or autostart service is needed. `sandwarden run <sandbox>`
+goes further: it creates the sandbox from its files if it no longer exists, starts it, applies
+everything and attaches.
 
 Deleting a sandbox keeps its config directory by default (`sandwarden rm` or the GUI
 offer a purge option), so `sandwarden run` can recreate it identically. Recreating a
@@ -325,7 +317,7 @@ daemon.
 
 ## Data
 
-- SQLite is an index: discovered skill and kit catalogs, per-store sync state, and the
+- SQLite is an index: discovered kit catalogs, per-store sync state, and the
   ledger of policy rules sandwarden installed (so it only ever removes its own rules).
 - On startup sandwarden checks every registered store: when its catalog is empty or its
   checkout directory is missing it re-clones and re-discovers it automatically (a few at a

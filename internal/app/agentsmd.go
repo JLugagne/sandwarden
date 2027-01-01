@@ -14,6 +14,7 @@ var defaultAgentsFile string
 const (
 	agentsFileDir     = "agents"
 	agentsFileName    = "AGENTS.md"
+	sandboxAgentsDir  = "/home/agent/.agents"
 	sandboxAgentsFile = sandboxAgentsDir + "/" + agentsFileName
 )
 

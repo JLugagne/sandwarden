@@ -55,15 +55,12 @@ const extraCache: CacheView = {
 vi.mock("@/api/client", () => ({
   api: {
     profiles: vi.fn(async () => []),
-    skillItems: vi.fn(async () => []),
     caches: vi.fn(async () => []),
     createProfile: vi.fn(),
     updateProfile: vi.fn(),
     deleteProfile: vi.fn(),
     addRule: vi.fn(),
     removeRule: vi.fn(),
-    addProfileSkillItem: vi.fn(),
-    removeProfileSkillItem: vi.fn(),
     addProfileMount: vi.fn(async () => ({})),
     removeProfileMount: vi.fn(),
     addProfileCache: vi.fn(),

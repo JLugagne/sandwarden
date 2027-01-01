@@ -3,65 +3,86 @@ package app
 import (
 	"context"
 	"os"
+	"path/filepath"
+	"slices"
 	"testing"
-
-	"github.com/JLugagne/sandwarden/internal/fleet"
 )
 
-// TestReconcileSkillsKeepsDirectMount reproduces the reported bug: a direct
-// mount whose target lives under .agents/skills is torn down by the skills
-// reconcile even though the sandbox still declares it, then re-mounted by the
-// direct-mount sync on the next pass, flapping the directory.
-func TestReconcileSkillsKeepsDirectMount(t *testing.T) {
-	ctx := context.Background()
-	a, _ := newTestApp(t, "box")
-	fake := newFakeSbx(t)
-
-	host := t.TempDir()
-	target := sandboxSkillsDir + "/security-audit-v2"
-	spec := fleet.NewMixin("")
-	spec.DisplayName = "box"
-	if _, err := a.Fleet.CreateSandbox("box", spec, fleet.SandboxApp{
-		Sandbox: "box",
-		Mounts:  []fleet.MountRef{{HostPath: host, TargetPath: target}},
-	}); err != nil {
-		t.Fatalf("create sandbox: %v", err)
+func newNativeSkillsStub(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "calls.log")
+	bin := filepath.Join(dir, "sbx")
+	script := "#!/bin/sh\n" +
+		"echo \"$*\" >> " + logPath + "\n" +
+		"if [ \"$1\" = \"skills\" ] && [ \"$2\" = \"ls\" ]; then\n" +
+		"  printf '%s\\n' '[{\"name\":\"pdf\",\"description\":\"Read PDFs\",\"source\":\"acme/skills\",\"path\":\"/skills/pdf\"}]'\n" +
+		"  exit 0\n" +
+		"fi\n" +
+		"if [ \"$1\" = \"skills\" ] && [ \"$2\" = \"import\" ]; then\n" +
+		"  printf '%s\\n' 'imported 1 skill'\n" +
+		"  exit 0\n" +
+		"fi\n" +
+		"exit 0\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatalf("write stub: %v", err)
 	}
-
-	if _, err := a.Apply(ctx, "box"); err != nil {
-		t.Fatalf("apply: %v", err)
-	}
-
-	if mounts := fake.mounts(t, "box"); !hasMount(mounts, host, target, false) {
-		t.Fatalf("direct mount under %s was torn down by the skills reconcile: mounts = %v", sandboxSkillsDir, mounts)
-	}
+	t.Setenv("SBX_BINARY", bin)
+	return logPath
 }
 
-// TestReconcileSkillsRemovesStaleMount guards the other side of the fix: an
-// undeclared mount under .agents/skills that no profile or direct mount wants
-// is still an orphan and must be removed.
-func TestReconcileSkillsRemovesStaleMount(t *testing.T) {
-	ctx := context.Background()
-	a, _ := newTestApp(t, "box")
-	fake := newFakeSbx(t)
+func TestNativeSkillsWrapper(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	a, _ := newTestApp(t)
+	logPath := newNativeSkillsStub(t)
 
-	spec := fleet.NewMixin("")
-	spec.DisplayName = "box"
-	if _, err := a.Fleet.CreateSandbox("box", spec, fleet.SandboxApp{Sandbox: "box"}); err != nil {
-		t.Fatalf("create sandbox: %v", err)
+	events, unsubscribe := a.Hub.Subscribe()
+	defer unsubscribe()
+
+	skills, err := a.ListSkills(ctx)
+	if err != nil {
+		t.Fatalf("ListSkills: %v", err)
 	}
-	host := t.TempDir()
-	target := sandboxSkillsDir + "/stale-skill"
-	line := "box\x1f" + host + "\x1f" + target + "\x1f1\n"
-	if err := os.WriteFile(fake.state, []byte(line), 0o644); err != nil {
-		t.Fatalf("seed mount: %v", err)
+	if len(skills) != 1 || skills[0].Name != "pdf" || skills[0].Source != "acme/skills" {
+		t.Fatalf("ListSkills = %+v", skills)
 	}
 
-	if _, err := a.Apply(ctx, "box"); err != nil {
-		t.Fatalf("apply: %v", err)
+	if err := a.AddSkills(ctx, "acme/skills", []string{"pdf"}, true); err != nil {
+		t.Fatalf("AddSkills: %v", err)
+	}
+	waitForTopic(t, events, TopicSkills)
+
+	out, err := a.ImportSkills(ctx, true, false)
+	if err != nil {
+		t.Fatalf("ImportSkills dry-run: %v", err)
+	}
+	if out == "" {
+		t.Fatal("ImportSkills returned empty output")
 	}
 
-	if mounts := fake.mounts(t, "box"); hasMount(mounts, host, target, true) {
-		t.Fatalf("undeclared stale skill mount should have been removed: mounts = %v", mounts)
+	if err := a.UpdateSkills(ctx, "pdf"); err != nil {
+		t.Fatalf("UpdateSkills: %v", err)
+	}
+	waitForTopic(t, events, TopicSkills)
+
+	if err := a.RemoveSkills(ctx, "pdf"); err != nil {
+		t.Fatalf("RemoveSkills: %v", err)
+	}
+	waitForTopic(t, events, TopicSkills)
+
+	calls := skillCalls(t, logPath)
+	want := []string{
+		"skills ls --json",
+		"skills add acme/skills --force --skill pdf",
+		"skills ls --json",
+		"skills import --dry-run",
+		"skills update pdf",
+		"skills ls --json",
+		"skills rm pdf",
+		"skills ls --json",
+	}
+	if !slices.Equal(calls, want) {
+		t.Fatalf("calls = %v, want %v", calls, want)
 	}
 }

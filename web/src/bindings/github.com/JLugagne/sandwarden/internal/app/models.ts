@@ -224,7 +224,6 @@ export interface SandboxDetail {
     "profile_mounts": SandboxProfileMount[] | null;
     "direct_mounts": SandboxDirectMount[] | null;
     "additional_workspaces"?: sbx$0.WorkspaceMount[] | null;
-    "skills": SandboxSkill[] | null;
 }
 
 /**
@@ -248,26 +247,6 @@ export interface SandboxProfileMount {
     "profile_names": string[] | null;
     "opted_out": boolean;
     "attached": boolean;
-}
-
-/**
- * SandboxSkill is a skill or command a sandbox exposes, with its mount
- * target, provenance and live mount state for the Skills tab.
- */
-export interface SandboxSkill {
-    "store": string;
-    "kind": string;
-    "name": string;
-    "description": string;
-    "plugin": string;
-    "rel_path": string;
-    "store_name": string;
-    "target": string;
-    "sources": string[] | null;
-    "mounted": boolean;
-    "conflict"?: string;
-    "missing"?: boolean;
-    "orphan"?: boolean;
 }
 
 /**
@@ -309,31 +288,6 @@ export interface SandboxSummary {
      * Incomplete reports a config directory adopted from the daemon without its original create parameters.
      */
     "incomplete": boolean;
-}
-
-/**
- * SkillReconcileResult reports one convergence pass.
- */
-export interface SkillReconcileResult {
-    "applied": number;
-    "removed": number;
-    "errors": string[] | null;
-}
-
-/**
- * SkillStoreView is a skill store registration plus its checkout and sync
- * state.
- */
-export interface SkillStoreView {
-    "slug": string;
-    "name": string;
-    "description": string;
-    "url": string;
-    "ref": string;
-    "auth": string;
-    "path": string;
-    "synced_at": string;
-    "error": string;
 }
 
 /**

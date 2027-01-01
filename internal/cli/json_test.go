@@ -88,7 +88,7 @@ func TestLsJSONReportsConfigAndDaemonState(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create cache: %v", err)
 	}
-	skill, _ := seedSkillStore(t, env, fl, "internal-skills", "pdf")
+	skill := fleet.SkillRef{Store: "internal-skills", Kind: "skill", Name: "pdf"}
 	mustCreateSandbox(t, fl, "alpha", fleet.SandboxApp{
 		Profiles: []string{profile.Slug},
 		Caches:   []string{cache.Slug},

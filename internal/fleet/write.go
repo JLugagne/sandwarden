@@ -19,7 +19,9 @@ const (
 	storesDir    = "stores"
 	configFile   = "config.yaml"
 
-	sandboxHeader = "# Sandbox kit managed by sandwarden (github.com/JLugagne/sandwarden).\n" +
+	sandboxHeader = "# Sandbox configuration managed by sandwarden (github.com/JLugagne/sandwarden).\n" +
+		"# sbxenv.yaml is the primary declarative spec; sandwarden.yaml holds the rest.\n"
+	sandboxLegacyHeader = "# Sandbox kit managed by sandwarden (github.com/JLugagne/sandwarden).\n" +
 		"# spec.yaml is a valid sbx kit; sandwarden.yaml holds the rest.\n"
 	profileHeader = "# Profile kit managed by sandwarden: network rules live here.\n" +
 		"# sandwarden.yaml holds mounts, caches and skills selections.\n"

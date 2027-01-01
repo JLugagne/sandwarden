@@ -66,7 +66,6 @@ type SandboxDetail struct {
 	ProfileMounts        []SandboxProfileMount `json:"profile_mounts"`
 	DirectMounts         []SandboxDirectMount  `json:"direct_mounts"`
 	AdditionalWorkspaces []sbx.WorkspaceMount  `json:"additional_workspaces,omitempty"`
-	Skills               []SandboxSkill        `json:"skills"`
 }
 
 // SandboxSummaries builds the list projection of every sandbox.
@@ -139,9 +138,6 @@ func (a *App) SandboxDetail(ctx context.Context, name string) (SandboxDetail, er
 		detail.ProfileMounts = mounts
 	}
 	detail.DirectMounts = a.sandboxMounts(cfg, detail.Mounts)
-	if skills := a.sandboxSkills(ctx, name, detail.Mounts); len(skills) > 0 {
-		detail.Skills = skills
-	}
 	if cfg != nil {
 		detail.Incompatible = a.SandboxCompatibility(ctx, cfg)
 	}
@@ -224,7 +220,7 @@ func (a *App) publishTopic(topic Topic) {
 			a.Hub.Publish(EventFor(topic, data))
 		}
 	case TopicSkills:
-		if data, err := a.ListSkillStores(ctx); err == nil {
+		if data, err := a.ListSkills(ctx); err == nil {
 			a.Hub.Publish(EventFor(topic, data))
 		}
 	case TopicKits:

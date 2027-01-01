@@ -1,7 +1,7 @@
-// Package store is the derived SQLite index: the discovered skill and kit
-// catalogs, per-store sync state, and the ledger of policy rules sandwarden
-// applied. Sandbox, profile and cache definitions live in files, not here
-// (see internal/fleet).
+// Package store is the derived SQLite index: the discovered kit catalog,
+// per-store sync state, and the ledger of policy rules sandwarden applied.
+// Sandbox, profile and cache definitions live in files, not here (see
+// internal/fleet).
 package store
 
 import (
@@ -26,15 +26,6 @@ type Store struct {
 // truth: catalogs are rediscovered from git checkouts and the ledger only
 // tracks rules sandwarden itself installed.
 var schema = []string{
-	`CREATE TABLE IF NOT EXISTS skill_items (
-		store       TEXT NOT NULL,
-		kind        TEXT NOT NULL CHECK (kind IN ('skill','command')),
-		name        TEXT NOT NULL,
-		description TEXT NOT NULL DEFAULT '',
-		plugin      TEXT NOT NULL DEFAULT '',
-		rel_path    TEXT NOT NULL,
-		PRIMARY KEY (store, kind, name)
-	)`,
 	`CREATE TABLE IF NOT EXISTS kit_items (
 		store          TEXT NOT NULL,
 		kind           TEXT NOT NULL,

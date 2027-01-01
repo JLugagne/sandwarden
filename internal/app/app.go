@@ -34,16 +34,11 @@ type App struct {
 	rootCtx     context.Context
 	seenBlocked map[string]bool
 	lastLogSig  string
-	reconcileCh chan struct{}
-	// lastState tracks the daemon status seen per sandbox so a stopped →
-	// running transition converges the sidecar exactly once.
-	lastState map[string]string
-	// stopping tracks sandboxes with an in-flight stop. Background convergence
-	// and the stats sampler must not touch them: `sbx exec` starts a stopped
-	// sandbox, and the daemon keeps reporting a stopping sandbox as running until
-	// the stop completes, so any probe would boot it right back up.
+	// stopping tracks sandboxes with an in-flight stop. The stats sampler must
+	// not touch them: `sbx exec` starts a stopped sandbox, and the daemon keeps
+	// reporting a stopping sandbox as running until the stop completes, so any
+	// probe would boot it right back up.
 	stopping     map[string]bool
-	leader       *fleet.Lock
 	applyBackoff *backoff
 	// searchMu guards the lazily built search index.
 	searchMu sync.Mutex
@@ -62,9 +57,7 @@ func New(client *sbx.Client, st *store.Store, fl *fleet.Fleet) *App {
 		Hub:         NewHub(),
 		Jobs:        NewJobBroker(nil),
 		seenBlocked: map[string]bool{},
-		lastState:   map[string]string{},
 		stopping:    map[string]bool{},
-		reconcileCh: make(chan struct{}, 1),
 	}
 	a.Jobs = NewJobBroker(a.Hub)
 	a.notifier = newNotifier(a.publishTopic)

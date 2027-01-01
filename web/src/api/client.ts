@@ -20,6 +20,7 @@ import type {
   KitStoreInput,
   KitValidation,
   MountRef,
+  NativeSkill,
   PolicyActionResult,
   PolicyLog,
   PolicyRule,
@@ -31,10 +32,6 @@ import type {
   SearchResult,
   SecretList,
   ServiceSecretRequest,
-  SkillItem,
-  SkillRef,
-  SkillStore,
-  SkillStoreInput,
   Template,
   Terminal,
   VersionInfo,
@@ -140,7 +137,6 @@ export const api = {
       kit_args: asArray(body.kit_args),
       profiles: asArray(body.profiles),
       caches: asArray(body.caches),
-      skills: asArray(body.skills),
       run_args: body.run_args ?? "",
       mounts: asArray(body.mounts),
       publish: asArray(body.publish),
@@ -299,48 +295,12 @@ export const api = {
       errors: asArray(result.errors),
     })),
 
-  skillStores: () => Desktop.ListSkillStores().then((rows) => asArray(rows) as unknown as SkillStore[]),
-  skillItems: async (storeSlug = "") => {
-    const [stores, rows] = await Promise.all([
-      Desktop.ListSkillStores(),
-      Desktop.ListSkillItems(storeSlug),
-    ]);
-    const names = new Map(asArray(stores).map((store) => [store.slug, store.name]));
-    return asArray(rows).map(
-      (item): SkillItem => ({ ...item, store_name: names.get(item.store) ?? item.store }),
-    );
-  },
-  createSkillStore: (body: SkillStoreInput) =>
-    Desktop.CreateSkillStore({
-      name: body.name,
-      description: body.description,
-      url: body.url,
-      ref: body.ref,
-      auth: body.auth,
-    }).then((store) => store as unknown as SkillStore),
-  updateSkillStore: (slug: string, body: SkillStoreInput) =>
-    Desktop.UpdateSkillStore(slug, {
-      name: body.name,
-      description: body.description,
-      url: body.url,
-      ref: body.ref,
-      auth: body.auth,
-    }).then((store) => store as unknown as SkillStore),
-  deleteSkillStore: (slug: string) => Desktop.DeleteSkillStore(slug),
-  refreshSkillStore: (slug: string) =>
-    Desktop.RefreshSkillStore(slug).then((store) => store as unknown as SkillStore),
-  addProfileSkillItem: (profileSlug: string, ref: SkillRef) =>
-    Desktop.AddProfileSkillItem(profileSlug, ref),
-  removeProfileSkillItem: (profileSlug: string, ref: SkillRef) =>
-    Desktop.RemoveProfileSkillItem(profileSlug, ref),
-  attachSkillItem: (name: string, ref: SkillRef) => Desktop.AttachSkillItem(name, ref),
-  detachSkillItem: (name: string, ref: SkillRef) => Desktop.DetachSkillItem(name, ref),
-  reconcileSkills: (name: string) =>
-    Desktop.ReconcileSkills(name).then((result) => ({
-      applied: result.applied,
-      removed: result.removed,
-      errors: asArray(result.errors),
-    })),
+  skills: () => Desktop.ListSkills().then((rows) => asArray(rows) as unknown as NativeSkill[]),
+  addSkills: (repo: string, names: string[] = [], force = false) =>
+    Desktop.AddSkills(repo, names, force),
+  importSkills: (dryRun = false, force = false) => Desktop.ImportSkills(dryRun, force),
+  updateSkills: (names: string[] = []) => Desktop.UpdateSkills(names),
+  removeSkills: (names: string[]) => Desktop.RemoveSkills(names),
 
   kitStores: () => Desktop.ListKitStores().then((rows) => asArray(rows) as unknown as KitStore[]),
   kitItems: (storeSlug = "") =>

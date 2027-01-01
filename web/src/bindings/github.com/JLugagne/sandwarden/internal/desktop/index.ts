@@ -30,8 +30,6 @@ export type {
     SbxCompatibilityDTO,
     SbxFeatureCompatDTO,
     ServiceSecretRequest,
-    SkillRefRequest,
-    SkillStoreRequest,
     VersionInfo,
     WorkspaceSpec
 } from "./models.js";

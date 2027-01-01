@@ -197,7 +197,6 @@ export function SandboxDetailPage() {
   const counts: Partial<Record<TabId, number>> = {
     mounts: data.mounts?.length ?? 0,
     caches: data.caches?.length ?? 0,
-    skills: data.skills?.length ?? 0,
     profiles: data.profiles?.length ?? 0,
     secrets: (data.secrets?.length ?? 0) + (data.custom_secrets?.length ?? 0),
     traffic: data.policy_rules?.length ?? 0,
@@ -360,7 +359,7 @@ export function SandboxDetailPage() {
           { id: "overview", label: "Overview" },
           { id: "mounts", label: "Mounts", count: counts.mounts },
           { id: "caches", label: "Caches", count: counts.caches },
-          { id: "skills", label: "Skills", count: counts.skills },
+          { id: "skills", label: "Skills" },
           { id: "profiles", label: "Profiles", count: counts.profiles },
           { id: "secrets", label: "Secrets", count: counts.secrets },
           { id: "traffic", label: "Traffic", count: counts.traffic },

@@ -67,9 +67,9 @@ func (a *App) withFleetLock(fn func() error) error {
 }
 
 // Apply converges a running sandbox onto its files: profile rules, profile
-// and direct mounts, caches and skill mounts. Errors are per-item and never
-// abort the pass. Competing GUI and CLI processes are serialized: the loser
-// reports fleet.ErrLocked instead of double-applying rules.
+// and direct mounts, and caches. Errors are per-item and never abort the
+// pass. Competing GUI and CLI processes are serialized: the loser reports
+// fleet.ErrLocked instead of double-applying rules.
 func (a *App) Apply(ctx context.Context, name string) (ApplyReport, error) {
 	lock, err := a.lockFleet()
 	if err != nil {
@@ -118,13 +118,6 @@ func (a *App) applyLocked(ctx context.Context, name string) (ApplyReport, error)
 	if applied, errs := a.ReapplyCaches(ctx, name); applied > 0 || len(errs) > 0 {
 		report.CachesApplied = applied
 		report.Errors = append(report.Errors, errs...)
-	}
-	if result, err := a.ReconcileSkills(ctx, name); err != nil {
-		report.Errors = append(report.Errors, err.Error())
-	} else {
-		report.SkillsApplied = result.Applied
-		report.SkillsRemoved = result.Removed
-		report.Errors = append(report.Errors, result.Errors...)
 	}
 	report.Warnings = append(report.Warnings, a.createDrift(ctx, s)...)
 	_, agentErrs := a.syncAgentsFile(ctx, name)

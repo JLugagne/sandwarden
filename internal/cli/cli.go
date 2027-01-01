@@ -51,12 +51,11 @@ func New(opts *Options, runGUI func(*Options) error) *cobra.Command {
 		statusCmd(opts),
 		validateCmd(opts),
 		doctorCmd(opts),
-		watchCmd(opts),
 		sbxCmd(opts),
 		importCmd(opts),
 		exportCmd(opts),
+		migrateCmd(opts),
 		kitCmd(opts),
-		setupCmd(opts),
 		upgradeCmd(opts),
 	)
 	return root

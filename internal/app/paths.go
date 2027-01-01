@@ -43,13 +43,10 @@ func (a *App) sandboxConfigPath(name string) string {
 	return ""
 }
 
-// storePaths maps every registered store checkout key ("skill:<slug>",
-// "kit:<slug>") to its deterministic directory.
+// storePaths maps every registered store checkout key ("kit:<slug>") to its
+// deterministic directory.
 func (a *App) storePaths() map[string]string {
 	out := map[string]string{}
-	for _, reg := range a.Fleet.Stores(fleet.StoreSkills) {
-		out["skill:"+reg.Slug] = storeCheckoutPath(fleet.StoreSkills, reg.Slug)
-	}
 	for _, reg := range a.Fleet.Stores(fleet.StoreKits) {
 		out["kit:"+reg.Slug] = storeCheckoutPath(fleet.StoreKits, reg.Slug)
 	}

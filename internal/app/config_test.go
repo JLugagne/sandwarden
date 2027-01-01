@@ -84,11 +84,11 @@ func TestReadSandboxConfigReturnsBothFiles(t *testing.T) {
 
 	for _, selector := range []string{"My VM", sb.Slug} {
 		files := mustReadSandboxConfig(t, a, selector)
-		if files[0].Name != "spec.yaml" || files[1].Name != "sandwarden.yaml" {
+		if files[0].Name != "sbxenv.yaml" || files[1].Name != "sandwarden.yaml" {
 			t.Fatalf("unexpected file order: %+v", files)
 		}
-		if !strings.Contains(files[0].Content, "name: "+sb.Slug) {
-			t.Fatalf("spec content missing the kit name: %q", files[0].Content)
+		if !strings.Contains(files[0].Content, "schemaVersion: 1") {
+			t.Fatalf("sbxenv content missing schemaVersion: %q", files[0].Content)
 		}
 		if !strings.Contains(files[1].Content, "runArgs: --model sonnet") {
 			t.Fatalf("sidecar content missing the run args: %q", files[1].Content)
@@ -162,8 +162,8 @@ func TestReadSandboxConfigReportsInvalidYAML(t *testing.T) {
 	if sidecar.Error == "" {
 		t.Fatal("invalid YAML must be reported per file")
 	}
-	if spec := configFileByName(t, files, "spec.yaml"); spec.Error != "" {
-		t.Fatalf("valid spec must not be reported: %q", spec.Error)
+	if sbx := configFileByName(t, files, "sbxenv.yaml"); sbx.Error != "" {
+		t.Fatalf("valid sbxenv must not be reported: %q", sbx.Error)
 	}
 }
 

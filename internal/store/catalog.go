@@ -7,25 +7,10 @@ import (
 	"strconv"
 )
 
-// CatalogFingerprint digests the discovered catalogs so the search index is
-// rebuilt only when something actually changed.
+// CatalogFingerprint digests the discovered kit catalog so the search index
+// is rebuilt only when something actually changed.
 func (s *Store) CatalogFingerprint(ctx context.Context) (string, error) {
 	h := fnv.New64a()
-	skillRows, err := s.db.QueryContext(ctx, `SELECT `+skillItemCols+` FROM skill_items ORDER BY store, kind, name`)
-	if err != nil {
-		return "", err
-	}
-	defer skillRows.Close()
-	for skillRows.Next() {
-		var item SkillItem
-		if err := skillRows.Scan(&item.Store, &item.Kind, &item.Name, &item.Description, &item.Plugin, &item.RelPath); err != nil {
-			return "", err
-		}
-		fmt.Fprintf(h, "s\x00%s\x00%s\x00%s\x00%s\x00%s\x00%s\x00", item.Store, item.Kind, item.Name, item.Description, item.Plugin, item.RelPath)
-	}
-	if err := skillRows.Err(); err != nil {
-		return "", err
-	}
 	kitRows, err := s.db.QueryContext(ctx, `SELECT store, kind, name, display_name, description, version, image, requires_agent, rel_path FROM kit_items ORDER BY store, name`)
 	if err != nil {
 		return "", err
@@ -47,13 +32,12 @@ func (s *Store) CatalogFingerprint(ctx context.Context) (string, error) {
 }
 
 // CatalogSizes returns the number of catalog rows per store slug for one kind
-// ("skill" or "kit").
+// ("kit").
 func (s *Store) CatalogSizes(ctx context.Context, kind string) (map[string]int, error) {
-	table := "skill_items"
-	if kind == "kit" {
-		table = "kit_items"
+	if kind != "kit" {
+		return map[string]int{}, nil
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT store, COUNT(*) FROM `+table+` GROUP BY store`)
+	rows, err := s.db.QueryContext(ctx, `SELECT store, COUNT(*) FROM kit_items GROUP BY store`)
 	if err != nil {
 		return nil, err
 	}

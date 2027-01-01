@@ -29,12 +29,14 @@ func (e FileError) Error() string {
 // Unwrap exposes the underlying error.
 func (e FileError) Unwrap() error { return e.Err }
 
-// Sandbox is one sandbox directory: a valid kit spec plus its sidecar.
+// Sandbox is one sandbox directory: an sbxenv.yaml declarative spec (with
+// optional legacy spec.yaml) plus its sandwarden.yaml sidecar.
 type Sandbox struct {
-	Slug string
-	Dir  string
-	Spec Spec
-	App  SandboxApp
+	Slug   string
+	Dir    string
+	Sbxenv *Sbxenv
+	Spec   Spec
+	App    SandboxApp
 }
 
 // Name is the canonical sandboxd name.
@@ -59,6 +61,7 @@ func (s *Sandbox) Clone() *Sandbox {
 		return nil
 	}
 	c := *s
+	c.Sbxenv = s.Sbxenv.Clone()
 	c.Spec = s.Spec.Clone()
 	c.App = s.App.Clone()
 	return &c
@@ -230,8 +233,38 @@ func (f *Fleet) loadSandboxes(loaded *loadedSet) (map[string]*Sandbox, []FileErr
 			continue
 		}
 		dir := filepath.Join(root, e.Name())
+		sbxenvPath := filepath.Join(dir, sbxenvFile)
 		specPath := filepath.Join(dir, specFile)
 		sidecarPath := filepath.Join(dir, sidecarFile)
+		if fileExists(sbxenvPath) {
+			loaded.note(EntitySandbox, e.Name(), sbxenvPath)
+			loaded.note(EntitySandbox, e.Name(), sidecarPath)
+			var env Sbxenv
+			if err := readYAML(sbxenvPath, &env); err != nil {
+				errs = append(errs, FileError{Path: sbxenvPath, Err: err})
+				continue
+			}
+			var app SandboxApp
+			if fileExists(sidecarPath) {
+				if err := readYAML(sidecarPath, &app); err != nil {
+					errs = append(errs, FileError{Path: sidecarPath, Err: err})
+					continue
+				}
+			}
+			var spec Spec
+			if fileExists(specPath) {
+				loaded.note(EntitySandbox, e.Name(), specPath)
+				if err := readYAML(specPath, &spec); err != nil {
+					errs = append(errs, FileError{Path: specPath, Err: err})
+					continue
+				}
+			}
+			sb := &Sandbox{Slug: e.Name(), Dir: dir, Sbxenv: &env, Spec: spec, App: app}
+			ApplySbxenvToSandbox(sb)
+			sb.normalize()
+			out[e.Name()] = sb
+			continue
+		}
 		loaded.note(EntitySandbox, e.Name(), specPath)
 		loaded.note(EntitySandbox, e.Name(), sidecarPath)
 		var spec Spec
@@ -249,6 +282,8 @@ func (f *Fleet) loadSandboxes(loaded *loadedSet) (map[string]*Sandbox, []FileErr
 		}
 		sb := &Sandbox{Slug: e.Name(), Dir: dir, Spec: spec, App: app}
 		sb.normalize()
+		env, _ := BuildSbxenv(sb.Name(), sb.Spec, sb.App)
+		sb.Sbxenv = &env
 		out[e.Name()] = sb
 	}
 	return out, errs
@@ -442,9 +477,46 @@ func (f *Fleet) DeleteSandbox(slug string) error {
 	return nil
 }
 
+// MigrateSandbox converts a legacy spec.yaml sandbox directory to sbxenv.yaml
+// + sandwarden.yaml and removes spec.yaml. It returns true when a conversion
+// was performed and false when the sandbox was already migrated.
+func (f *Fleet) MigrateSandbox(slug string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	s, ok := f.sandboxes[slug]
+	if !ok {
+		return false, fmt.Errorf("sandbox %q not found", slug)
+	}
+	sbxenvPath := filepath.Join(s.Dir, sbxenvFile)
+	specPath := filepath.Join(s.Dir, specFile)
+	if fileExists(sbxenvPath) && !fileExists(specPath) {
+		return false, nil
+	}
+	env, _ := BuildSbxenv(s.Name(), s.Spec, s.App)
+	s.Sbxenv = &env
+	if err := writeYAML(sbxenvPath, sandboxHeader, s.Sbxenv); err != nil {
+		return false, err
+	}
+	if err := writeYAML(filepath.Join(s.Dir, sidecarFile), "", s.App); err != nil {
+		return false, err
+	}
+	if err := os.Remove(specPath); err != nil && !os.IsNotExist(err) {
+		return false, err
+	}
+	f.markWritten(EntitySandbox, s.Slug, s.Dir)
+	return true, nil
+}
+
 func (s *Sandbox) write() error {
-	if err := writeYAML(filepath.Join(s.Dir, specFile), sandboxHeader, s.Spec); err != nil {
+	env, _ := BuildSbxenv(s.Name(), s.Spec, s.App)
+	s.Sbxenv = &env
+	if err := writeYAML(filepath.Join(s.Dir, sbxenvFile), sandboxHeader, s.Sbxenv); err != nil {
 		return err
+	}
+	if hasLegacySpecFields(s.Spec) {
+		if err := writeYAML(filepath.Join(s.Dir, specFile), sandboxLegacyHeader, s.Spec); err != nil {
+			return err
+		}
 	}
 	return writeYAML(filepath.Join(s.Dir, sidecarFile), "", s.App)
 }

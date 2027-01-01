@@ -72,6 +72,7 @@ func (a *App) ProfileConfigDir(slug string) (string, error) {
 }
 
 const (
+	sbxenvFileName     = "sbxenv.yaml"
 	specFileName       = "spec.yaml"
 	sidecarFileName    = "sandwarden.yaml"
 	sandboxesConfigDir = "sandboxes"
@@ -101,7 +102,23 @@ func (a *App) ReadSandboxConfig(ctx context.Context, name string) ([]ConfigFile,
 	if err != nil {
 		return nil, err
 	}
-	return readConfigFiles(dir, sandboxConfigError), nil
+	hasSbxenv := regularFileExists(filepath.Join(dir, sbxenvFileName))
+	hasSpec := regularFileExists(filepath.Join(dir, specFileName))
+	var names []string
+	switch {
+	case hasSbxenv && hasSpec:
+		names = []string{sbxenvFileName, specFileName, sidecarFileName}
+	case hasSbxenv:
+		names = []string{sbxenvFileName, sidecarFileName}
+	default:
+		names = []string{specFileName, sidecarFileName}
+	}
+	return readConfigFilesNamed(names, dir, sandboxConfigError), nil
+}
+
+func regularFileExists(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().IsRegular()
 }
 
 // ReadProfileConfig returns the raw spec.yaml and sandwarden.yaml of a profile.
@@ -167,8 +184,12 @@ func brokenConfigDir(f *fleet.Fleet, selector, parent string) string {
 // readConfigFiles loads both files of a config directory. The validate
 // function checks one file against the entity's strict schema.
 func readConfigFiles(dir string, validate func(name string, content []byte) error) []ConfigFile {
-	files := make([]ConfigFile, 0, 2)
-	for _, name := range []string{specFileName, sidecarFileName} {
+	return readConfigFilesNamed([]string{specFileName, sidecarFileName}, dir, validate)
+}
+
+func readConfigFilesNamed(names []string, dir string, validate func(name string, content []byte) error) []ConfigFile {
+	files := make([]ConfigFile, 0, len(names))
+	for _, name := range names {
 		file := ConfigFile{Name: name, Path: filepath.Join(dir, name)}
 		content, err := readConfigFile(file.Path)
 		if err != nil {
@@ -207,6 +228,9 @@ func readConfigFile(path string) ([]byte, error) {
 
 func sandboxConfigError(name string, content []byte) error {
 	switch name {
+	case sbxenvFileName:
+		var env fleet.Sbxenv
+		return strictYAML(content, &env)
 	case specFileName:
 		var spec fleet.Spec
 		return strictYAML(content, &spec)

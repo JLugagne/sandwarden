@@ -17,16 +17,10 @@ import (
 func (a *App) Start(ctx context.Context) {
 	a.mu.Lock()
 	a.rootCtx = ctx
-	if a.lastState == nil {
-		a.lastState = map[string]string{}
-	}
 	a.mu.Unlock()
-	a.primeStates(ctx)
 	go a.repopulateCatalogs(ctx)
 	go a.watchEvents(ctx)
 	go a.pollBlocked(ctx)
-	go a.reconcileLoop(ctx)
-	go a.reconcileTicker(ctx)
 	go a.watchStats(ctx)
 }
 
@@ -132,13 +126,6 @@ func (a *App) handleDaemonEvent(ctx context.Context, ev sbx.Event) {
 	if ev.SandboxName != "" {
 		a.Notify(TopicSandbox(ev.SandboxName))
 	}
-	if ev.Type == sbx.EventTypePorts || strings.HasPrefix(ev.Type, sbx.EventTypePorts+".") {
-		return
-	}
-	if ev.SandboxName != "" && a.stateTransitioned(ctx, ev.SandboxName) && a.tryLead() {
-		go a.applyWhenReady(a.jobContext(), ev.SandboxName)
-	}
-	a.requestReconcile()
 }
 
 const (
@@ -151,51 +138,6 @@ func eventRetryDelay(failures int) time.Duration {
 		return eventRetryMax
 	}
 	return min(eventRetryBase<<failures, eventRetryMax)
-}
-
-var reconcileDebounce = 2 * time.Second
-
-// reconcileLoop coalesces lifecycle bursts into single reconcile passes.
-func (a *App) reconcileLoop(ctx context.Context) {
-	defer a.stepDown()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-a.reconcileCh:
-			time.Sleep(reconcileDebounce)
-			drain(a.reconcileCh)
-			if ctx.Err() != nil {
-				return
-			}
-			if !a.tryLead() {
-				continue
-			}
-			_ = a.reconcile(ctx, true)
-			a.Notify(TopicSandboxes)
-		}
-	}
-}
-
-func (a *App) tryLead() bool {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.leader != nil {
-		return true
-	}
-	lock, err := fleet.AcquireLeaderLock(a.Fleet.Dir())
-	if err != nil {
-		return false
-	}
-	a.leader = lock
-	return true
-}
-
-func (a *App) stepDown() {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	_ = a.leader.Release()
-	a.leader = nil
 }
 
 // trafficSignature fingerprints the proxy log so unchanged polls do not push
@@ -217,72 +159,6 @@ func trafficSignature(log sbx.PolicyLog) string {
 	return b.String()
 }
 
-func (a *App) requestReconcile() {
-	select {
-	case a.reconcileCh <- struct{}{}:
-	default:
-	}
-}
-
-func drain(ch chan struct{}) {
-	for {
-		select {
-		case <-ch:
-		default:
-			return
-		}
-	}
-}
-
-// primeStates records the daemon status of every sandbox so the first event
-// after startup does not look like a stopped → running transition.
-func (a *App) primeStates(ctx context.Context) {
-	sandboxes, err := a.Sbx.ListSandboxes(ctx)
-	if err != nil {
-		return
-	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.lastState == nil {
-		a.lastState = map[string]string{}
-	}
-	for _, s := range sandboxes {
-		a.lastState[s.Name] = s.Status
-	}
-}
-
-// stateTransitioned records a sandbox's daemon state and reports a
-// stopped → running transition, which needs its sidecar converged.
-func (a *App) stateTransitioned(ctx context.Context, name string) bool {
-	info, err := a.Sbx.InspectSandbox(ctx, name)
-	if err != nil {
-		return false
-	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.lastState == nil {
-		a.lastState = map[string]string{}
-	}
-	previous, seen := a.lastState[name]
-	a.lastState[name] = info.Status
-	return seen && previous != "running" && info.Status == "running"
-}
-
-// reconcileTicker is the slow backstop that converges external changes even
-// when no daemon event fires.
-func (a *App) reconcileTicker(ctx context.Context) {
-	ticker := time.NewTicker(60 * time.Second)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			a.requestReconcile()
-		}
-	}
-}
-
 // catalogSweepConcurrency bounds how many store checkouts run at once during
 // the startup catalog sweep.
 const catalogSweepConcurrency = 4
@@ -298,7 +174,6 @@ func (a *App) repopulateCatalogs(ctx context.Context) {
 		sync func(context.Context, *fleet.StoreReg) (*fleet.StoreReg, error)
 	}
 	syncers := []storeSyncer{
-		{kind: fleet.StoreSkills, sync: a.syncSkillStore},
 		{kind: fleet.StoreKits, sync: a.syncKitStore},
 	}
 	sem := make(chan struct{}, catalogSweepConcurrency)
@@ -327,9 +202,7 @@ func (a *App) repopulateCatalogs(ctx context.Context) {
 	if !stale {
 		return
 	}
-	a.Notify(TopicSkills)
 	a.Notify(TopicKits)
-	a.requestReconcile()
 }
 
 // catalogStale reports whether a store needs a checkout and discovery pass:

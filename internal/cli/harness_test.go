@@ -14,10 +14,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/JLugagne/sandwarden/internal/app"
 	"github.com/JLugagne/sandwarden/internal/fleet"
 	"github.com/JLugagne/sandwarden/internal/sbx"
-	"github.com/JLugagne/sandwarden/internal/store"
 )
 
 // fakeDaemon is a sandboxd stand-in served over a unix socket: it tracks
@@ -355,41 +353,4 @@ func mustCreateProfile(t *testing.T, fl *fleet.Fleet, label string, allow []stri
 		t.Fatalf("create profile %s: %v", label, err)
 	}
 	return p
-}
-
-// seedSkillStore registers one skill store, checks a skill out on disk and
-// indexes it in the store so sandboxes can reference it. It returns the
-// reference and the host path the sandbox should bind.
-func seedSkillStore(t *testing.T, e *cliEnv, fl *fleet.Fleet, storeName, skillName string) (fleet.SkillRef, string) {
-	t.Helper()
-	reg, err := fl.CreateStore(fleet.StoreReg{
-		Kind: fleet.StoreSkills,
-		Name: storeName,
-		URL:  "https://example.invalid/skills.git",
-	})
-	if err != nil {
-		t.Fatalf("create store: %v", err)
-	}
-	host := filepath.Join(os.Getenv("XDG_DATA_HOME"), "sandwarden", "skill-stores", reg.Slug, skillName)
-	if err := os.MkdirAll(host, 0o755); err != nil {
-		t.Fatalf("skill checkout: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(host, "SKILL.md"), []byte("# "+skillName+"\n"), 0o644); err != nil {
-		t.Fatalf("skill file: %v", err)
-	}
-	items := []store.SkillItem{{Store: reg.Slug, Kind: "skill", Name: skillName, RelPath: skillName}}
-	previous := openApp
-	openApp = func(ctx context.Context, opts *Options) (*app.App, func(), error) {
-		core, closeApp, err := previous(ctx, opts)
-		if err != nil {
-			return nil, nil, err
-		}
-		if err := core.Store.ReplaceSkillItems(ctx, reg.Slug, items); err != nil {
-			closeApp()
-			return nil, nil, err
-		}
-		return core, closeApp, nil
-	}
-	t.Cleanup(func() { openApp = previous })
-	return fleet.SkillRef{Store: reg.Slug, Kind: "skill", Name: skillName}, host
 }

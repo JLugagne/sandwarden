@@ -112,18 +112,6 @@ func TestCollectReadsCheckoutBodies(t *testing.T) {
 	}
 	t.Cleanup(func() { st.Close() })
 
-	skillCheckout := t.TempDir()
-	skillDir := filepath.Join(skillCheckout, "skills", "deploy")
-	if err := os.MkdirAll(skillDir, 0o755); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("---\ndescription: ship things\n---\nRoll out kubernetes workloads."), 0o644); err != nil {
-		t.Fatalf("write skill: %v", err)
-	}
-	if err := st.ReplaceSkillItems(ctx, "acme", []store.SkillItem{{Store: "acme", Kind: "skill", Name: "deploy", Description: "ship things", RelPath: "skills/deploy"}}); err != nil {
-		t.Fatalf("replace skill items: %v", err)
-	}
-
 	kitCheckout := t.TempDir()
 	kitDir := filepath.Join(kitCheckout, "code-server")
 	if err := os.MkdirAll(kitDir, 0o755); err != nil {
@@ -136,31 +124,24 @@ func TestCollectReadsCheckoutBodies(t *testing.T) {
 		t.Fatalf("replace kit items: %v", err)
 	}
 
-	paths := map[string]string{"skill:acme": skillCheckout, "kit:contrib": kitCheckout}
+	paths := map[string]string{"kit:contrib": kitCheckout}
 	docs, err := Collect(ctx, st, paths)
 	if err != nil {
 		t.Fatalf("collect: %v", err)
 	}
-	if len(docs) != 2 {
-		t.Fatalf("want 2 documents, got %d: %+v", len(docs), docs)
+	if len(docs) != 1 {
+		t.Fatalf("want 1 document, got %d: %+v", len(docs), docs)
 	}
-	bodies := map[Kind]string{}
-	for _, doc := range docs {
-		bodies[doc.Kind] = doc.Body
-	}
-	if !strings.Contains(bodies[KindSkill], "kubernetes workloads") {
-		t.Fatalf("skill body not read: %q", bodies[KindSkill])
-	}
-	if !strings.Contains(bodies[KindKit], "web IDE in the sandbox") {
-		t.Fatalf("kit body not read: %q", bodies[KindKit])
+	if !strings.Contains(docs[0].Body, "web IDE in the sandbox") {
+		t.Fatalf("kit body not read: %q", docs[0].Body)
 	}
 
 	index, err := Build(ctx, st, paths, nil)
 	if err != nil {
 		t.Fatalf("build: %v", err)
 	}
-	if got := index.Search("kubernetes", 10); len(got) != 1 || got[0].Name != "deploy" {
-		t.Fatalf("body search missed the skill: %+v", got)
+	if got := index.Search("sandbox", 10); len(got) != 1 || got[0].Name != "code-server" {
+		t.Fatalf("body search missed the kit: %+v", got)
 	}
 }
 

@@ -17,6 +17,7 @@ export type {
     KitSpec,
     LogEntry,
     MountInfo,
+    NativeSkill,
     PolicyActionResult,
     PolicyLog,
     PolicyRule,
