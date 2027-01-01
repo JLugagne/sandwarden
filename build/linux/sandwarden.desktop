@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=sandwarden
+GenericName=Docker Sandbox Manager
+Comment=Manage Docker Sandboxes
+Exec=sandwarden
+Icon=sandwarden
+Terminal=false
+Categories=Development;System;
+Keywords=docker;sandbox;sbx;containers;
+StartupWMClass=sandwarden
