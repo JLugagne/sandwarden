@@ -1,4 +1,11 @@
-# sandwarden
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.svg">
+    <img src="docs/assets/logo-light.svg" alt="sandwarden logo" width="128" height="128">
+  </picture>
+</p>
+
+<h1 align="center">sandwarden</h1>
 
 A desktop control panel for **Docker Sandboxes**.
 

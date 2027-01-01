@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="Logo Sandwarden (Light)">
+  
+  <path id="shield-backing" d="M 204 90 L 308 90 L 328 110 L 372 110 L 386 124 L 386 174 L 412 200 L 412 270 L 386 296 L 386 320 L 338 368 L 256 416 L 174 368 L 126 320 L 126 296 L 100 270 L 100 200 L 126 174 L 126 124 L 140 110 L 184 110 Z" fill="#DCE2EA" />
+
+  
+  <path id="shield-core" d="M 208 102 L 304 102 L 322 120 L 364 120 L 374 130 L 374 315 L 330 359 L 256 402 L 182 359 L 138 315 L 138 130 L 148 120 L 190 120 Z" fill="#F8FAFC" />
+
+  
+  <path id="bracket-top" d="M 84 194 L 84 108 L 122 70 L 166 70 L 188 48 L 324 48 L 346 70 L 390 70 L 428 108 L 428 194 L 400 166 L 400 120 L 378 98 L 334 98 L 312 76 L 200 76 L 178 98 L 134 98 L 112 120 L 112 166 Z" fill="#F2572B" />
+
+  
+  <path id="bracket-bottom" d="M 84 276 L 84 338 L 148 402 L 256 464 L 364 402 L 428 338 L 428 276 L 400 304 L 400 326 L 346 380 L 256 432 L 166 380 L 112 326 L 112 304 Z" fill="#F2572B" />
+
+  
+  <g id="cube-wireframe" fill="none" stroke="#F2572B" stroke-width="15" stroke-linejoin="miter" stroke-miterlimit="4">
+    <polygon points="256,148 348,201 348,307 256,360 164,307 164,201" />
+    <path d="M 164 201 L 256 254 L 348 201 M 256 254 L 256 360" />
+  </g>
+</svg>

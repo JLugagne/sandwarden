@@ -6,6 +6,8 @@
 	<string>sandwarden</string>
 	<key>CFBundleDisplayName</key>
 	<string>sandwarden</string>
+	<key>CFBundleIconFile</key>
+	<string>sandwarden.icns</string>
 	<key>CFBundleIdentifier</key>
 	<string>com.jlugagne.sandwarden</string>
 	<key>CFBundleExecutable</key>

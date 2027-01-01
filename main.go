@@ -70,6 +70,7 @@ func runGUI(opts *cli.Options) error {
 	wailsApp := application.New(application.Options{
 		Name:        "sandwarden",
 		Description: "Manage Docker Sandboxes",
+		Icon:        appIcon,
 		Services: []application.Service{
 			application.NewService(service),
 			application.NewService(notifier),
@@ -94,6 +95,7 @@ func runGUI(opts *cli.Options) error {
 	wailsApp.Window.NewWithOptions(application.WebviewWindowOptions{
 		Title:                      "sandwarden",
 		Width:                      1280,
+		Linux:                      application.LinuxWindow{Icon: appIcon},
 		Height:                     820,
 		MinWidth:                   960,
 		MinHeight:                  600,
