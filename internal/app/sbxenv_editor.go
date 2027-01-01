@@ -273,10 +273,17 @@ func (a *App) SaveSbxenvFile(path string, form SbxenvForm) (SbxenvFileView, erro
 	if err != nil {
 		return SbxenvFileView{}, err
 	}
-	data, err := yaml.Marshal(env)
-	if err != nil {
-		return SbxenvFileView{}, fmt.Errorf("encode sbxenv.yaml: %w", err)
+	raw := ""
+	if existing, readErr := os.ReadFile(filePath); readErr == nil {
+		raw = string(existing)
+	} else if !errors.Is(readErr, os.ErrNotExist) {
+		return SbxenvFileView{}, readErr
 	}
+	patched, err := patchSbxenvYAMLWithEnv(raw, env)
+	if err != nil {
+		return SbxenvFileView{}, err
+	}
+	data := []byte(patched)
 	if err := os.MkdirAll(filepath.Dir(filePath), 0o755); err != nil {
 		return SbxenvFileView{}, err
 	}

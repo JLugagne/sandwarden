@@ -284,12 +284,24 @@ export function OpenSbxenvFile(path: string): $CancellablePromise<app$0.SbxenvFi
     return $Call.ByID(2247825788, path);
 }
 
+export function ParseSbxenvYAML(raw: string): $CancellablePromise<app$0.SbxenvForm> {
+    return $Call.ByID(1614472214, raw);
+}
+
+export function PatchSbxenvYAML(raw: string, form: app$0.SbxenvForm): $CancellablePromise<string> {
+    return $Call.ByID(3946887791, raw, form);
+}
+
 export function PickFile(start: string): $CancellablePromise<string> {
     return $Call.ByID(230215227, start);
 }
 
 export function SaveSbxenvFile(path: string, form: app$0.SbxenvForm): $CancellablePromise<app$0.SbxenvFileView> {
     return $Call.ByID(1117678213, path, form);
+}
+
+export function SaveSbxenvRaw(path: string, raw: string): $CancellablePromise<app$0.SbxenvFileView> {
+    return $Call.ByID(4003247163, path, raw);
 }
 
 export function ValidateSbxenv(path: string): $CancellablePromise<app$0.KitValidation> {

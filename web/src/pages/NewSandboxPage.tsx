@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/api/client";
 import { errorMessage } from "@/hooks/useApiMutation";
 import { useJob } from "@/hooks/useJob";
@@ -16,9 +16,12 @@ import {
   IconRefresh,
   Input,
   LogView,
+  Modal,
   PageHeader,
   Panel,
   Spinner,
+  Tabs,
+  TextArea,
 } from "@/components/ui";
 import type { SbxenvFileView, SbxenvForm } from "@/types";
 
@@ -37,9 +40,15 @@ export function NewSandboxPage() {
   const [creating, setCreating] = useState(false);
   const [jobId, setJobId] = useState<string | null>(null);
   const [envArgValues, setEnvArgValues] = useState<Record<string, string>>({});
+  const [editorMode, setEditorMode] = useState<"form" | "yaml">("form");
+  const [yamlText, setYamlText] = useState("");
+  const [committedYaml, setCommittedYaml] = useState("");
+  const [yamlDirty, setYamlDirty] = useState(false);
+  const [yamlPrompt, setYamlPrompt] = useState(false);
   const reported = useRef<string | null>(null);
   const didInit = useRef(false);
 
+  const kitItems = useQuery({ queryKey: queryKeys.kitItems, queryFn: () => api.kitItems() });
   const job = useJob(jobId);
   const created = jobId !== null && job.status === "done";
   const failed = jobId !== null && job.status === "error";
@@ -53,12 +62,66 @@ export function NewSandboxPage() {
     (arg) => arg.required && arg.default === null && !(envArgValues[arg.name] ?? "").trim(),
   );
 
-  function applyView(view: SbxenvFileView, resetArgValues = true) {
+  function applyView(view: SbxenvFileView, resetArgValues = true, resetMode = true) {
     setPath(view.path);
     setFolder(view.folder);
     setExists(view.exists);
     setDoc(normalizeSbxenvForm(view.document));
+    setYamlText(view.raw ?? "");
+    setCommittedYaml(view.raw ?? "");
+    setYamlDirty(false);
+    if (resetMode) setEditorMode("form");
     if (resetArgValues) setEnvArgValues({});
+  }
+
+  async function switchToYaml() {
+    if (editorMode === "yaml") return;
+    setWorking(true);
+    try {
+      const patched = await api.patchSbxenvYAML(yamlText, doc);
+      setYamlText(patched);
+      setCommittedYaml(patched);
+      setYamlDirty(false);
+      setEditorMode("yaml");
+    } catch (error) {
+      toast.push({ tone: "danger", title: "Could not generate YAML", body: errorMessage(error) });
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  function switchToForm() {
+    if (editorMode === "form") return;
+    if (yamlDirty) {
+      setYamlPrompt(true);
+      return;
+    }
+    setEditorMode("form");
+  }
+
+  async function applyYamlToForm() {
+    setWorking(true);
+    try {
+      const parsed = await api.parseSbxenvYAML(yamlText);
+      setDoc(normalizeSbxenvForm(parsed));
+      setCommittedYaml(yamlText);
+      setYamlDirty(false);
+      setYamlPrompt(false);
+      setEditorMode("form");
+      setEnvArgValues({});
+      toast.push({ tone: "success", title: "YAML applied to the form" });
+    } catch (error) {
+      toast.push({ tone: "danger", title: "Invalid sbxenv.yaml", body: errorMessage(error) });
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  function discardYamlEdits() {
+    setYamlText(committedYaml);
+    setYamlDirty(false);
+    setYamlPrompt(false);
+    setEditorMode("form");
   }
 
   async function openPath(target: string) {
@@ -101,13 +164,38 @@ export function NewSandboxPage() {
     }
   }
 
-  async function persist(): Promise<SbxenvFileView> {
+  async function persistForm(): Promise<SbxenvFileView> {
     if (!path.trim()) {
       throw new Error("Choose a target sbxenv.yaml path first.");
     }
     const saved = await api.saveSbxenvFile(path.trim(), doc);
-    applyView(saved, false);
+    setPath(saved.path);
+    setFolder(saved.folder);
+    setExists(true);
+    setDoc(normalizeSbxenvForm(saved.document));
+    setYamlText(saved.raw);
+    setCommittedYaml(saved.raw);
+    setYamlDirty(false);
     return saved;
+  }
+
+  async function persistYaml(): Promise<SbxenvFileView> {
+    if (!path.trim()) {
+      throw new Error("Choose a target sbxenv.yaml path first.");
+    }
+    const saved = await api.saveSbxenvRaw(path.trim(), yamlText);
+    setPath(saved.path);
+    setFolder(saved.folder);
+    setExists(true);
+    setDoc(normalizeSbxenvForm(saved.document));
+    setYamlText(saved.raw);
+    setCommittedYaml(saved.raw);
+    setYamlDirty(false);
+    return saved;
+  }
+
+  async function persist(): Promise<SbxenvFileView> {
+    return editorMode === "yaml" ? persistYaml() : persistForm();
   }
 
   async function save() {
@@ -141,7 +229,7 @@ export function NewSandboxPage() {
 
   async function createSandbox() {
     if (busy || created) return;
-    if (missingRequiredArgs.length > 0) {
+    if (editorMode === "form" && missingRequiredArgs.length > 0) {
       toast.push({
         tone: "warning",
         title: "Missing required arguments",
@@ -159,8 +247,23 @@ export function NewSandboxPage() {
       return;
     }
     setWorking(false);
+    const savedDoc = normalizeSbxenvForm(saved.document);
+    setDoc(savedDoc);
+    const createArgs = (savedDoc.args ?? []).filter((arg) => arg.name.trim() !== "");
+    const missing = createArgs.filter(
+      (arg) => arg.required && arg.default === null && !(envArgValues[arg.name] ?? "").trim(),
+    );
+    if (missing.length > 0) {
+      setEditorMode("form");
+      toast.push({
+        tone: "warning",
+        title: "Missing required arguments",
+        body: missing.map((arg) => arg.name).join(", "),
+      });
+      return;
+    }
     const envArgs: string[] = [];
-    for (const arg of declaredArgs) {
+    for (const arg of createArgs) {
       const value = (envArgValues[arg.name] ?? "").trim();
       if (value !== "") envArgs.push(`${arg.name}=${value}`);
     }
@@ -244,6 +347,10 @@ export function NewSandboxPage() {
                   setDoc(emptySbxenvForm());
                   setEnvArgValues({});
                   setJobId(null);
+                  setYamlText("");
+                  setCommittedYaml("");
+                  setYamlDirty(false);
+                  setEditorMode("form");
                 }}
               >
                 <IconPlus className="size-3.5" /> New file
@@ -286,12 +393,50 @@ export function NewSandboxPage() {
                 <span className="font-mono">{path}</span>.
               </p>
             ) : null}
+            <Tabs
+              tabs={[
+                { id: "form", label: "Form editor" },
+                { id: "yaml", label: "YAML editor" },
+              ]}
+              active={editorMode}
+              onChange={(id) => {
+                if (id === "yaml") void switchToYaml();
+                else switchToForm();
+              }}
+            />
             {loading ? (
               <div className="flex justify-center py-8">
                 <Spinner />
               </div>
+            ) : editorMode === "form" ? (
+              <SbxenvEditor doc={doc} onChange={setDoc} knownKits={kitItems.data ?? []} />
             ) : (
-              <SbxenvEditor doc={doc} onChange={setDoc} />
+              <div className="flex flex-col gap-2">
+                <Field
+                  label="sbxenv.yaml content"
+                  htmlFor="sbxenv-yaml-editor"
+                  hint="Raw YAML generated from the form, keeping your comments, ordering and quoting. Edits are written verbatim by Save; switching back to Form asks whether to apply or discard them."
+                >
+                  <TextArea
+                    id="sbxenv-yaml-editor"
+                    rows={26}
+                    spellCheck={false}
+                    value={yamlText}
+                    onChange={(event) => {
+                      const next = event.target.value;
+                      setYamlText(next);
+                      setYamlDirty(next !== committedYaml);
+                    }}
+                    className="font-mono text-xs"
+                  />
+                </Field>
+                {yamlDirty ? (
+                  <p className="text-xs text-warning">
+                    Manual YAML changes are pending. Save writes them verbatim; switching to Form asks whether to apply
+                    or discard them.
+                  </p>
+                ) : null}
+              </div>
             )}
           </div>
         </Panel>
@@ -336,7 +481,11 @@ export function NewSandboxPage() {
                 variant="primary"
                 size="md"
                 loading={creating || (jobId !== null && job.status === "running")}
-                disabled={busy || created || missingRequiredArgs.length > 0 || !doc.agent.trim()}
+                disabled={
+                  busy ||
+                  created ||
+                  (editorMode === "form" && (missingRequiredArgs.length > 0 || !doc.agent.trim()))
+                }
                 onClick={() => void createSandbox()}
               >
                 Create sandbox
@@ -344,7 +493,7 @@ export function NewSandboxPage() {
               <Button variant="outline" size="md" loading={working} disabled={busy} onClick={() => void validate()}>
                 Validate (sbx env plan)
               </Button>
-              {missingRequiredArgs.length > 0 ? (
+              {editorMode === "form" && missingRequiredArgs.length > 0 ? (
                 <span className="text-xs text-warning">
                   Fill required argument(s): {missingRequiredArgs.map((arg) => arg.name).join(", ")}
                 </span>
@@ -384,6 +533,31 @@ export function NewSandboxPage() {
           </div>
         </Panel>
       </div>
+
+      <Modal
+        open={yamlPrompt}
+        onClose={() => setYamlPrompt(false)}
+        title="Apply YAML changes to the form?"
+        size="sm"
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setYamlPrompt(false)} disabled={working}>
+              Cancel
+            </Button>
+            <Button variant="outline" onClick={discardYamlEdits} disabled={working}>
+              Discard changes
+            </Button>
+            <Button variant="primary" onClick={() => void applyYamlToForm()} loading={working}>
+              Apply updates
+            </Button>
+          </>
+        }
+      >
+        <p className="text-sm text-muted">
+          You edited the YAML manually. Apply those updates to the visual form, or discard them and keep the last applied
+          values?
+        </p>
+      </Modal>
     </>
   );
 }

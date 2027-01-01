@@ -1,5 +1,6 @@
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type {
+  KitItemView,
   SbxenvArgForm,
   SbxenvBindingForm,
   SbxenvForm,
@@ -12,7 +13,7 @@ import type {
   SbxenvSecretForm,
   SbxenvSecretSourceForm,
 } from "@/types";
-import { Button, Checkbox, Field, IconPlus, IconTrash, Input, Select, Tabs, TextArea } from "@/components/ui";
+import { Button, Checkbox, ComboBox, Field, IconPlus, IconTrash, Input, Select, Tabs, TextArea } from "@/components/ui";
 import { splitLines } from "@/lib/format";
 
 export function emptySbxenvForm(): SbxenvForm {
@@ -89,6 +90,24 @@ export function normalizeSbxenvForm(input: SbxenvForm): SbxenvForm {
     },
   };
 }
+
+export const KNOWN_SBX_AGENTS = [
+  "claude",
+  "codex",
+  "copilot",
+  "cursor",
+  "devin",
+  "docker-agent",
+  "droid",
+  "gemini",
+  "kiro",
+  "opencode",
+  "shell",
+  "aider",
+  "amp",
+  "crush",
+  "goose",
+];
 
 function emptySecretSource(): SbxenvSecretSourceForm {
   return { ref: "", command: "", value: "", noVerify: false, refresh: "", backend: "", snapshot: false };
@@ -178,6 +197,15 @@ function RowCard({ children, onRemove }: { children: React.ReactNode; onRemove: 
   );
 }
 
+type SecretSourceMode = "ref" | "command" | "value";
+
+function secretSourceMode(value: SbxenvSecretSourceForm): SecretSourceMode {
+  if (value.command.trim() !== "") return "command";
+  if (value.ref.trim() !== "") return "ref";
+  if (value.value !== "") return "value";
+  return "ref";
+}
+
 function SecretSourceFields({
   value,
   prefix,
@@ -187,31 +215,94 @@ function SecretSourceFields({
   prefix: string;
   onChange: (patch: Partial<SbxenvSecretSourceForm>) => void;
 }) {
+  const [mode, setMode] = useState<SecretSourceMode>(() => secretSourceMode(value));
+  useEffect(() => {
+    if (value.command.trim() !== "") setMode("command");
+    else if (value.ref.trim() !== "") setMode("ref");
+    else if (value.value !== "") setMode("value");
+  }, [value.command, value.ref, value.value]);
+  function chooseMode(next: SecretSourceMode) {
+    if (next === mode) return;
+    setMode(next);
+    onChange({
+      ref: next === "ref" ? value.ref : "",
+      command: next === "command" ? value.command : "",
+      value: next === "value" ? value.value : "",
+      noVerify: next === "value" ? false : value.noVerify,
+      refresh: next === "value" ? "" : value.refresh,
+      backend: next === "value" ? "" : value.backend,
+      snapshot: next === "value" ? false : value.snapshot,
+    });
+  }
   return (
     <div className="grid gap-2 sm:grid-cols-2">
-      <Field label="Ref" htmlFor={`${prefix}-ref`} hint="Vault/cloud reference resolved at use time.">
-        <Input id={`${prefix}-ref`} value={value.ref} onChange={(e) => onChange({ ref: e.target.value })} placeholder="op://Vault/item/field" />
-      </Field>
-      <Field label="Command" htmlFor={`${prefix}-command`} hint="Host command whose stdout is the secret.">
-        <Input id={`${prefix}-command`} value={value.command} onChange={(e) => onChange({ command: e.target.value })} placeholder="gh auth token" />
-      </Field>
-      <Field label="Value" htmlFor={`${prefix}-value`} hint="Literal value — avoid committing real secrets.">
-        <Input id={`${prefix}-value`} type="password" value={value.value} onChange={(e) => onChange({ value: e.target.value })} />
-      </Field>
-      <Field label="Refresh" htmlFor={`${prefix}-refresh`} hint="Re-resolution policy, e.g. on-demand or 55m.">
-        <Input id={`${prefix}-refresh`} value={value.refresh} onChange={(e) => onChange({ refresh: e.target.value })} />
-      </Field>
-      <Field label="Backend" htmlFor={`${prefix}-backend`}>
-        <Select id={`${prefix}-backend`} value={value.backend} onChange={(e) => onChange({ backend: e.target.value })}>
-          <option value="">default</option>
-          <option value="sdk">sdk</option>
-          <option value="cli">cli</option>
+      <Field label="Secret source" htmlFor={`${prefix}-mode`} hint="Choose one source: command or secret, never both.">
+        <Select
+          id={`${prefix}-mode`}
+          value={mode}
+          onChange={(e) => chooseMode(e.target.value as SecretSourceMode)}
+        >
+          <option value="ref">Secret (ref)</option>
+          <option value="command">Command</option>
+          <option value="value">Value (literal)</option>
         </Select>
       </Field>
-      <div className="flex items-center gap-4 pt-5">
-        <Checkbox label="No verify" checked={value.noVerify} onChange={(checked) => onChange({ noVerify: checked })} />
-        <Checkbox label="Snapshot" checked={value.snapshot} onChange={(checked) => onChange({ snapshot: checked })} />
-      </div>
+      {mode === "ref" ? (
+        <Field label="Ref" htmlFor={`${prefix}-ref`} hint="Vault/cloud reference resolved at use time.">
+          <Input
+            id={`${prefix}-ref`}
+            value={value.ref}
+            onChange={(e) => onChange({ ref: e.target.value })}
+            placeholder="op://Vault/item/field"
+          />
+        </Field>
+      ) : null}
+      {mode === "command" ? (
+        <Field label="Command" htmlFor={`${prefix}-command`} hint="Host command whose stdout is the secret.">
+          <Input
+            id={`${prefix}-command`}
+            value={value.command}
+            onChange={(e) => onChange({ command: e.target.value })}
+            placeholder="gh auth token"
+          />
+        </Field>
+      ) : null}
+      {mode === "value" ? (
+        <Field label="Value" htmlFor={`${prefix}-value`} hint="Literal value — avoid committing real secrets.">
+          <Input
+            id={`${prefix}-value`}
+            type="password"
+            value={value.value}
+            onChange={(e) => onChange({ value: e.target.value })}
+          />
+        </Field>
+      ) : null}
+      {mode !== "value" ? (
+        <>
+          <Field label="Refresh" htmlFor={`${prefix}-refresh`} hint="Re-resolution policy, e.g. on-demand or 55m.">
+            <Input
+              id={`${prefix}-refresh`}
+              value={value.refresh}
+              onChange={(e) => onChange({ refresh: e.target.value })}
+            />
+          </Field>
+          <Field label="Backend" htmlFor={`${prefix}-backend`}>
+            <Select
+              id={`${prefix}-backend`}
+              value={value.backend}
+              onChange={(e) => onChange({ backend: e.target.value })}
+            >
+              <option value="">default</option>
+              <option value="sdk">sdk</option>
+              <option value="cli">cli</option>
+            </Select>
+          </Field>
+          <div className="flex items-center gap-4 pt-5">
+            <Checkbox label="No verify" checked={value.noVerify} onChange={(checked) => onChange({ noVerify: checked })} />
+            <Checkbox label="Snapshot" checked={value.snapshot} onChange={(checked) => onChange({ snapshot: checked })} />
+          </div>
+        </>
+      ) : null}
     </div>
   );
 }
@@ -277,11 +368,55 @@ function LifecyclePhase({
 export function SbxenvEditor({
   doc,
   onChange,
+  knownKits = [],
 }: {
   doc: SbxenvForm;
   onChange: (next: SbxenvForm) => void;
+  knownKits?: KitItemView[];
 }) {
   const [tab, setTab] = useState("general");
+  const kitOptions = useMemo(() => {
+    const rows = new Map<string, { value: string; label: string; description?: string; keywords?: string }>();
+    for (const item of knownKits) {
+      if (!item.ref || rows.has(item.ref)) continue;
+      rows.set(item.ref, {
+        value: item.ref,
+        label: item.display_name || item.name,
+        description: [item.kind, item.store_name, item.version ? `v${item.version}` : ""]
+          .filter(Boolean)
+          .join(" · "),
+        keywords: [
+          item.store,
+          item.store_name,
+          item.kind,
+          item.name,
+          item.display_name,
+          item.description,
+          item.requires_agent,
+          item.ref,
+        ].join(" "),
+      });
+    }
+    return [...rows.values()];
+  }, [knownKits]);
+  const agentOptions = useMemo(() => {
+    const rows = new Map<string, { value: string; label: string; description?: string; keywords?: string }>();
+    for (const agent of KNOWN_SBX_AGENTS) {
+      rows.set(agent, { value: agent, label: agent, description: "Built-in sbx agent", keywords: `agent sbx ${agent}` });
+    }
+    for (const item of knownKits) {
+      if (item.kind !== "sandbox" && item.kind !== "workload") continue;
+      const handle = item.name.trim();
+      if (!handle || rows.has(handle)) continue;
+      rows.set(handle, {
+        value: handle,
+        label: item.display_name || handle,
+        description: ["Workload kit", item.store_name].filter(Boolean).join(" · "),
+        keywords: `${item.name} ${item.display_name} ${item.store_name} ${item.description} workload agent`,
+      });
+    }
+    return [...rows.values()];
+  }, [knownKits]);
   const patch = (partial: Partial<SbxenvForm>) => onChange({ ...doc, ...partial });
   const options = doc.sandboxOptions ?? emptySbxenvForm().sandboxOptions!;
   const patchOptions = (partial: Partial<typeof options>) => patch({ sandboxOptions: { ...options, ...partial } });
@@ -307,8 +442,16 @@ export function SbxenvEditor({
             <Field label="Name" htmlFor="sbx-name" hint="Sandbox name and secret scope. Empty lets sbx derive one.">
               <Input id="sbx-name" value={doc.name} onChange={(e) => patch({ name: e.target.value })} placeholder="my-sandbox" />
             </Field>
-            <Field label="Agent" htmlFor="sbx-agent" hint="Built-in agent or handle of the workload kit under kits.">
-              <Input id="sbx-agent" value={doc.agent} onChange={(e) => patch({ agent: e.target.value })} placeholder="claude" />
+            <Field label="Agent" htmlFor="sbx-agent" hint="Pick a built-in/workload agent or type any custom handle.">
+              <ComboBox
+                id="sbx-agent"
+                value={doc.agent}
+                options={agentOptions}
+                onChange={(next) => patch({ agent: next })}
+                placeholder="claude"
+                emptyLabel="No matching agent. You can type any handle."
+                freeTextHint="No matching known agent — free text is kept as the agent."
+              />
             </Field>
             <Field label="Entrypoint (one arg per line)" htmlFor="sbx-entrypoint" hint="Replaces the agent entrypoint; empty uses its default.">
               <TextArea
@@ -427,12 +570,15 @@ export function SbxenvEditor({
             <h3 className="text-xs font-semibold tracking-wide text-faint uppercase">Kits</h3>
             {(doc.kits ?? []).map((kit, index) => (
               <RowCard key={index} onRemove={() => patch({ kits: removeAt(doc.kits, index) })}>
-                <Field label="Kit source" htmlFor={`kit-source-${index}`} hint="OCI reference, ./local/path, .zip or git+https URL.">
-                  <Input
+                <Field label="Kit source" htmlFor={`kit-source-${index}`} hint="Pick a known kit or type any OCI/./local/.zip/git+ reference.">
+                  <ComboBox
                     id={`kit-source-${index}`}
                     value={kit.source}
-                    onChange={(e) => patch({ kits: updateAt(doc.kits, index, { source: e.target.value }) })}
+                    options={kitOptions}
+                    onChange={(next) => patch({ kits: updateAt(doc.kits, index, { source: next }) })}
                     placeholder="sbx/codex:1.2.3"
+                    emptyLabel="No matching known kit. You can type any reference."
+                    freeTextHint="No matching known kit — free text is kept as the kit source."
                   />
                 </Field>
                 <div className="flex flex-col gap-1.5">

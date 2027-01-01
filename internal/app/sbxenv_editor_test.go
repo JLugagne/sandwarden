@@ -214,6 +214,115 @@ func TestSbxenvSecretFormJSONIsFlat(t *testing.T) {
 	}
 }
 
+func TestPatchSbxenvYAMLPreservesUserFormattingAndOnlyEditsTouchedKeys(t *testing.T) {
+	core := newExportApp(t)
+	raw := `# user header
+schemaVersion: "1"
+name: "keep-box" # inline name comment
+agent: 'claude'
+env:
+  A: "hello" # keep env comment
+  B: 'single'
+workspace: ./app
+ports:
+  - sandbox: 8080 # keep port comment
+    host: 18080
+`
+	// Build the form from the raw YAML directly.
+	doc, err := core.ParseSbxenvYAML(raw)
+	if err != nil {
+		t.Fatalf("ParseSbxenvYAML: %v", err)
+	}
+	doc.Name = "renamed"
+	doc.Env = append(doc.Env, SbxenvKV{Key: "C", Value: "new"})
+	doc.SandboxOptions = &SbxenvSandboxOptionsForm{
+		Template: "", Memory: "8g", CPUs: 0, RootSize: "", DockerSize: "",
+		ClonedWorkspaceSize: "", PullPolicy: "", Skills: "", USB: []string{},
+	}
+	patched, err := core.PatchSbxenvYAML(raw, doc)
+	if err != nil {
+		t.Fatalf("PatchSbxenvYAML: %v", err)
+	}
+	for _, want := range []string{
+		"# user header",
+		`schemaVersion: "1"`,
+		`agent: 'claude'`,
+		`A: "hello" # keep env comment`,
+		`B: 'single'`,
+		`workspace: ./app`,
+		`sandbox: 8080 # keep port comment`,
+		`# inline name comment`,
+		`name: "renamed"`,
+		`C: new`,
+		`sandboxOptions:`,
+		`memory: 8g`,
+	} {
+		if !strings.Contains(patched, want) {
+			t.Fatalf("patched YAML lost %q:\n%s", want, patched)
+		}
+	}
+	// Untouched sections must stay in their original order and style.
+	if strings.Index(patched, "agent: 'claude'") > strings.Index(patched, "env:") {
+		t.Fatalf("agent moved or env rewritten unexpectedly:\n%s", patched)
+	}
+
+	// Removing an option deletes only that key.
+	doc.Workspace = nil
+	removed, err := core.PatchSbxenvYAML(patched, doc)
+	if err != nil {
+		t.Fatalf("Patch remove: %v", err)
+	}
+	if strings.Contains(removed, "workspace:") {
+		t.Fatalf("removed workspace key still present:\n%s", removed)
+	}
+	if !strings.Contains(removed, `agent: 'claude'`) || !strings.Contains(removed, "# keep env comment") {
+		t.Fatalf("removing workspace rewrote unrelated content:\n%s", removed)
+	}
+}
+
+func TestPatchSbxenvYAMLGeneratesFullDocumentWhenEmpty(t *testing.T) {
+	core := newExportApp(t)
+	form := defaultSbxenvForm()
+	form.Name = "generated-box"
+	form.Env = []SbxenvKV{{Key: "NODE_ENV", Value: "development"}}
+	form.Kits = []SbxenvKitForm{{Source: "sbx/codex:1.2.3", Args: []SbxenvArgValue{{Name: "model", Value: "gpt-6"}}}}
+	out, err := core.PatchSbxenvYAML("", form)
+	if err != nil {
+		t.Fatalf("Patch empty: %v", err)
+	}
+	for _, want := range []string{"schemaVersion:", "name: generated-box", "agent: claude", "kits:", "sbx/codex:1.2.3", "NODE_ENV: development"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("generated YAML missing %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestSaveSbxenvRawValidatesAndWritesVerbatim(t *testing.T) {
+	core := newExportApp(t)
+	path := filepath.Join(t.TempDir(), "sbxenv.yaml")
+	raw := "# manually edited\nschemaVersion: \"1\"\nname: raw-box\nagent: 'claude'\nenv:\n  A: \"value\"\n"
+	saved, err := core.SaveSbxenvRaw(path, raw)
+	if err != nil {
+		t.Fatalf("SaveSbxenvRaw: %v", err)
+	}
+	if saved.Raw != raw || saved.Document.Name != "raw-box" || saved.Document.Agent != "claude" {
+		t.Fatalf("saved view = %+v", saved)
+	}
+	onDisk, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read raw: %v", err)
+	}
+	if string(onDisk) != raw {
+		t.Fatalf("raw file changed:\n%s", onDisk)
+	}
+	if _, err := core.SaveSbxenvRaw(path, "schemaVersion: 1\nagent: claude\nunknown: nope\n"); err == nil {
+		t.Fatal("SaveSbxenvRaw accepted invalid YAML")
+	}
+	if _, err := core.ParseSbxenvYAML("schemaVersion: 1\nagent: claude\nsecrets:\n  x:\n    ref: a\n    command: b\n"); err == nil {
+		t.Fatal("ParseSbxenvYAML accepted a secret with both ref and command")
+	}
+}
+
 func TestOpenSbxenvFolderResolvesSbxenvFileAndMissingStartsDefault(t *testing.T) {
 	core := newExportApp(t)
 	dir := t.TempDir()

@@ -92,6 +92,22 @@ func (d *Desktop) SaveSbxenvFile(path string, form app.SbxenvForm) (app.SbxenvFi
 	return d.app.SaveSbxenvFile(path, form)
 }
 
+// PatchSbxenvYAML applies form edits to raw YAML without rewriting untouched
+// sections, preserving the user's comments, ordering and quoting.
+func (d *Desktop) PatchSbxenvYAML(raw string, form app.SbxenvForm) (string, error) {
+	return d.app.PatchSbxenvYAML(raw, form)
+}
+
+// ParseSbxenvYAML validates and parses manually edited YAML into the form.
+func (d *Desktop) ParseSbxenvYAML(raw string) (app.SbxenvForm, error) {
+	return d.app.ParseSbxenvYAML(raw)
+}
+
+// SaveSbxenvRaw validates and writes manually edited YAML verbatim.
+func (d *Desktop) SaveSbxenvRaw(path, raw string) (app.SbxenvFileView, error) {
+	return d.app.SaveSbxenvRaw(path, raw)
+}
+
 // ValidateSbxenv previews an sbxenv.yaml with `sbx env plan`.
 func (d *Desktop) ValidateSbxenv(path string) (app.KitValidation, error) {
 	return d.app.ValidateSbxenv(d.root, path)

@@ -12,8 +12,21 @@ The GUI **New sandbox** page is a two-step flow. Step 1 opens an existing
 the editor covers the full sbxenv schema: `schemaVersion`, `name`, `args`,
 `agent`, `entrypoint`, `cmd`, `kits` and per-kit `args`, `workspace`,
 `additionalWorkspaces`, `mounts`, `env`, `sandboxOptions`, `secrets`,
-`bindings`, `registries`, `mcp`, `ports` and host `lifecycle` commands.
+`bindings`, `registries`, `mcp`, `ports` and host `lifecycle` commands. The
+kit source field is an editable combobox: it suggests every known kit from the
+registered stores and still accepts any free-text OCI, local, git or zip
+reference. The agent field is also an editable combobox with the common
+built-in sbx agents plus free text, and each secret source is an explicit
+choice between command, secret reference or literal value (never both).
 **Validate** previews it with `sbx env plan`; **Save** writes the file.
+
+The editor also has a **YAML editor** tab showing the generated document for
+manual corrections. Form edits are patched into the existing YAML instead of
+reserializing it, so comments, ordering, quoting and untouched values are
+preserved; only added or modified options are written. Manual YAML edits are
+saved verbatim in YAML mode, and switching back to the form prompts to
+**Apply updates** or **Discard changes** so the UI reflects the YAML the user
+accepted.
 
 Step 2 **Create sandbox** saves the current editor state and runs
 `sbx env create` against that `sbxenv.yaml` (passing any required environment

@@ -1,4 +1,5 @@
 export { Badge, DecisionBadge, StatusBadge, type BadgeTone } from "./Badge";
+export { ComboBox, type ComboBoxOption, type ComboBoxProps } from "./ComboBox";
 export { ConfirmDialog } from "./ConfirmDialog";
 export { Button, type ButtonProps, type ButtonSize, type ButtonVariant } from "./Button";
 export { Card, Chip, Description, DescriptionList, PageHeader, Panel } from "./Card";
