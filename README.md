@@ -71,7 +71,8 @@ web/                 React 19 + Vite + TanStack Query UI (web/src/bindings is ge
 
 **Runtime**
 
-- A Linux desktop with GTK3 / WebKitGTK (Debian/Ubuntu: `libgtk-3-0 libwebkit2gtk-4.1-0`), or macOS.
+- A Linux desktop, either with the AppImage (bundles GTK3/WebKitGTK) or with GTK3 / WebKitGTK
+  installed for the plain binary (Debian/Ubuntu: `libgtk-3-0 libwebkit2gtk-4.1-0`), or macOS.
   Native notifications need an `.app` bundle, so the standalone macOS binary logs that they are
   disabled and runs without them.
 - Docker Sandboxes installed on the host: the `sandboxd` daemon (unix socket) and the `sbx` CLI on
@@ -88,10 +89,14 @@ web/                 React 19 + Vite + TanStack Query UI (web/src/bindings is ge
   ```
 
 - On macOS, the Xcode command line tools (`xcode-select --install`).
-- Optional: the Wails v3 CLI, needed only to regenerate the committed TypeScript bindings:
+- Optional: the Wails v3 CLI, needed to regenerate the committed TypeScript bindings and to build
+  the AppImage:
 
   ```sh
   go install github.com/wailsapp/wails/v3/cmd/wails3@latest
+  # on a GTK3-only distribution (Ubuntu 22.04, Debian 12), install it with the
+  # same build tag the app uses so it links against WebKit2GTK 4.1:
+  go install -tags gtk3 github.com/wailsapp/wails/v3/cmd/wails3@latest
   ```
 
 - Optional: Docker with buildx for the container builds.
@@ -117,11 +122,48 @@ Once installed, `sandwarden upgrade` replaces the binary in place with the newes
 (`sandwarden upgrade unstable` follows the rolling pre-release, and `sandwarden upgrade v0.1.0`
 pins a tag). The download is verified against the release `checksums.txt` before anything is
 replaced. `sandwarden upgrade --check` reports the target version without downloading, and
-`--force` reinstalls the current version. On macOS the whole `sandwarden.app` bundle is replaced,
-so restart the desktop app afterwards.
+`--force` reinstalls the current version. On macOS the whole `sandwarden.app` bundle is replaced and
+on Linux the running AppImage file is replaced, so restart the desktop app afterwards.
 
 Stable releases are cut from `v*` tags. The Settings page checks the latest stable release and reports
 when an update is available, with the install command to run.
+
+### Portable AppImage (Linux)
+
+Each release also publishes `sandwarden_linux_amd64.AppImage`: a single file that bundles GTK3,
+WebKitGTK and WebKit's helper processes, so nothing has to be installed to get a window — no
+`libgtk-3-0`, no `libwebkit2gtk-4.1-0`.
+
+```sh
+curl -fLO https://github.com/JLugagne/sandwarden/releases/latest/download/sandwarden_linux_amd64.AppImage
+chmod +x sandwarden_linux_amd64.AppImage
+./sandwarden_linux_amd64.AppImage
+```
+
+The one-line installer supports it as well; it installs the image as `~/.local/bin/sandwarden`, so
+the command name and the CLI subcommands stay the same:
+
+```sh
+# latest stable release
+curl -fsSL https://raw.githubusercontent.com/JLugagne/sandwarden/main/install.sh | SANDWARDEN_PACKAGE=appimage bash
+
+# rolling pre-release from main
+curl -fsSL https://raw.githubusercontent.com/JLugagne/sandwarden/main/install.sh | SANDWARDEN_PACKAGE=appimage bash -s unstable
+```
+
+Things to know:
+
+- **FUSE**: a type-2 AppImage mounts itself with FUSE 2. Ubuntu 22.04+ does not ship `libfuse.so.2`
+  by default; install `libfuse2`, or run it with
+  `APPIMAGE_EXTRACT_AND_RUN=1 ./sandwarden_linux_amd64.AppImage`.
+- **glibc is not bundled**: release images are built on Ubuntu 22.04 (glibc 2.35), so they start on
+  Ubuntu 22.04, Debian 12 and newer. Older distributions need a local build on that distribution.
+- **Still needed on the host**: the Docker Sandboxes `sandboxd` daemon/socket, the `sbx` CLI, and a
+  working X11/Wayland session with GPU drivers. The AppImage only removes the GTK/WebKit install.
+- **Upgrades**: `sandwarden upgrade` rewrites the running AppImage file (`$APPIMAGE`) in place, so the
+  path and command name never change. Restart the app afterwards.
+- **Blank window on Wayland/NVIDIA**: try
+  `WEBKIT_DISABLE_DMABUF_RENDERER=1 ./sandwarden_linux_amd64.AppImage`.
 
 ## Build and run with make
 
@@ -155,7 +197,13 @@ Other targets:
 | `make web` / `make web-test` | Build the frontend / run its unit tests |
 | `make dev-web` | Vite dev server only (frontend-only; Wails bindings are unavailable in a browser) |
 | `make install` | `go install` with the `gtk3,production` tags (run `make web` first so the real frontend is embedded) |
+| `make appimage` | Package the built binary into `bin/sandwarden_linux_<arch>.AppImage` (needs the Wails CLI) |
 | `make clean` | Remove `bin/` and `web/dist` |
+
+`make appimage` runs `build/linux/appimage.sh`, which stages the icon and `.desktop` entry and calls
+`wails3 generate appimage` (`linuxdeploy` + the GTK plugin fetch and bundle the GTK/WebKit stack).
+glibc is never bundled, so build on the oldest distribution you want to support — the release
+workflow builds it inside an Ubuntu 22.04 container for exactly that reason.
 
 The Go suite needs no daemon and no network: the `internal/app` and `internal/cli` tests run
 against a fake sandboxd unix socket and fake `sbx` binaries.

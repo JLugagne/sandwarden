@@ -410,6 +410,70 @@ func TestInstallFallsBackToUnstable(t *testing.T) {
 	}
 }
 
+func TestInstallAppImageReplacesRunningImage(t *testing.T) {
+	setPlatform(t, "linux", "amd64")
+	asset := "sandwarden_linux_amd64.AppImage"
+	image := []byte("new-appimage")
+	f := &releaseFixture{tag: "v9.9.9", asset: asset, archive: image, checksums: checksumLine(asset, image)}
+	server := serveRelease(t, f)
+	setWebBase(t, server.URL)
+
+	dir := t.TempDir()
+	target := filepath.Join(dir, "sandwarden.AppImage")
+	writeTarget(t, target, "old-appimage")
+	t.Setenv("APPIMAGE", target)
+
+	res, err := Install(context.Background(), InstallOptions{Current: "v1.0.0"})
+	if err != nil {
+		t.Fatalf("install: %v", err)
+	}
+	if !res.Updated || res.Path != target || res.To != "v9.9.9" {
+		t.Fatalf("unexpected result: %+v", res)
+	}
+	if got := readFile(t, target); got != "new-appimage" {
+		t.Fatalf("appimage = %q, want new-appimage", got)
+	}
+	info, err := os.Stat(target)
+	if err != nil {
+		t.Fatalf("stat appimage: %v", err)
+	}
+	if info.Mode().Perm() != 0o755 {
+		t.Fatalf("appimage mode = %v, want 0755", info.Mode().Perm())
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read appimage dir: %v", err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "sandwarden.AppImage" {
+		t.Fatalf("unexpected files left behind: %v", entries)
+	}
+}
+
+// A stale APPIMAGE variable must not hijack an upgrade of a plain install.
+func TestInstallIgnoresMissingAppImage(t *testing.T) {
+	setPlatform(t, "linux", "amd64")
+	asset := "sandwarden_linux_amd64.tar.gz"
+	archive := linuxArchive(t)
+	f := &releaseFixture{tag: "v9.9.9", asset: asset, archive: archive, checksums: checksumLine(asset, archive)}
+	server := serveRelease(t, f)
+	setWebBase(t, server.URL)
+
+	t.Setenv("APPIMAGE", filepath.Join(t.TempDir(), "gone.AppImage"))
+	exe := filepath.Join(t.TempDir(), "sandwarden")
+	writeTarget(t, exe, "old-binary")
+
+	res, err := Install(context.Background(), InstallOptions{Current: "v1.0.0", Executable: exe})
+	if err != nil {
+		t.Fatalf("install: %v", err)
+	}
+	if !res.Updated || res.Path != exe {
+		t.Fatalf("unexpected result: %+v", res)
+	}
+	if got := readFile(t, exe); got != "new-binary" {
+		t.Fatalf("binary = %q, want new-binary", got)
+	}
+}
+
 func TestInstallDarwinBundle(t *testing.T) {
 	setPlatform(t, "darwin", "arm64")
 	asset := "sandwarden_darwin_arm64.tar.gz"

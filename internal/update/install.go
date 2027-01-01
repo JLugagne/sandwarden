@@ -48,8 +48,8 @@ type InstallResult struct {
 	Updated  bool
 }
 
-// Install downloads the requested release and replaces the running binary (or
-// the macOS .app bundle) in place.
+// Install downloads the requested release and replaces the running binary, the
+// macOS .app bundle or the running AppImage in place.
 func Install(ctx context.Context, opts InstallOptions) (InstallResult, error) {
 	log := opts.Log
 	if log == nil {
@@ -74,7 +74,7 @@ func Install(ctx context.Context, opts InstallOptions) (InstallResult, error) {
 		return res, nil
 	}
 
-	asset := fmt.Sprintf("sandwarden_%s_%s.tar.gz", goos, goarch)
+	asset := releaseAsset()
 	base := downloadBase(tag)
 
 	tmpDir, err := os.MkdirTemp("", "sandwarden-upgrade-*")
@@ -101,6 +101,18 @@ func Install(ctx context.Context, opts InstallOptions) (InstallResult, error) {
 	}
 	if !strings.EqualFold(hex.EncodeToString(sum), expected) {
 		return res, fmt.Errorf("checksum mismatch for %s: expected %s, got %s", asset, expected, hex.EncodeToString(sum))
+	}
+
+	// An AppImage is a single read-only file: replace it wholesale instead of
+	// extracting and swapping the executable inside it.
+	if image, ok := runningAppImage(); ok {
+		if err := installBinary(archivePath, image); err != nil {
+			return res, err
+		}
+		res.Path = image
+		res.Updated = true
+		fmt.Fprintf(log, "sandwarden upgraded from %s to %s (%s)\n", opts.Current, tag, image)
+		return res, nil
 	}
 
 	extractDir := filepath.Join(tmpDir, "extract")

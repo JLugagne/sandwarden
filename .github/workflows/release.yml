@@ -96,10 +96,70 @@ jobs:
             sandwarden_*.sha256
           if-no-files-found: error
 
+  appimage:
+    name: appimage linux/amd64
+    # glibc is never bundled into an AppImage, so build on the oldest base we
+    # support. Building on ubuntu-latest (24.04, glibc 2.39) would produce an
+    # image that cannot start on Ubuntu 22.04 / Debian 12 (glibc 2.35/2.36).
+    runs-on: ubuntu-latest
+    container: ubuntu:22.04
+    steps:
+      - name: Install tooling and GTK/WebKit build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            git ca-certificates curl xz-utils file \
+            build-essential pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev \
+            libx11-dev libgtk-3-bin libglib2.0-bin libgdk-pixbuf2.0-bin
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install the Wails CLI
+        run: |
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          # The CLI compiles the Wails module, which defaults to GTK4; the gtk3
+          # tag makes it link against the GTK3/WebKit2GTK 4.1 stack we package.
+          go install -tags gtk3 github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
+      - name: Build frontend
+        working-directory: web
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+      - name: Build binary
+        env:
+          CGO_ENABLED: "1"
+        run: |
+          VERSION="${{ github.ref_type == 'tag' && github.ref_name || 'unstable' }}"
+          go build -tags "gtk3,production" -trimpath -buildvcs=false \
+            -ldflags "-s -w -X main.version=${VERSION}" \
+            -o sandwarden .
+      - name: Package AppImage
+        run: |
+          VERSION="${{ github.ref_type == 'tag' && github.ref_name || 'unstable' }}"
+          build/linux/appimage.sh ./sandwarden "$VERSION"
+      - name: Checksum
+        run: |
+          cd bin
+          sha256sum sandwarden_linux_amd64.AppImage > sandwarden_linux_amd64.AppImage.sha256
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sandwarden_appimage_linux_amd64
+          path: |
+            bin/sandwarden_linux_amd64.AppImage
+            bin/sandwarden_linux_amd64.AppImage.sha256
+          if-no-files-found: error
+
   publish-stable:
     name: publish stable release
     if: github.ref_type == 'tag'
-    needs: build
+    needs: [build, appimage]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -115,10 +175,10 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/*.tar.gz dist/*.app.zip dist/checksums.txt --clobber
+            gh release upload "$TAG" dist/*.tar.gz dist/*.app.zip dist/*.AppImage dist/checksums.txt --clobber
           else
             gh release create "$TAG" \
-              dist/*.tar.gz dist/*.app.zip dist/checksums.txt \
+              dist/*.tar.gz dist/*.app.zip dist/*.AppImage dist/checksums.txt \
               --title "$TAG" \
               --generate-notes
           fi
@@ -141,7 +201,7 @@ jobs:
   publish-unstable:
     name: publish unstable pre-release
     if: github.ref == 'refs/heads/main'
-    needs: build
+    needs: [build, appimage]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -158,7 +218,7 @@ jobs:
         run: |
           gh release delete unstable --yes --cleanup-tag 2>/dev/null || true
           gh release create unstable \
-            dist/*.tar.gz dist/*.app.zip dist/checksums.txt \
+            dist/*.tar.gz dist/*.app.zip dist/*.AppImage dist/checksums.txt \
             --title "Unstable (main)" \
             --target main \
             --prerelease \

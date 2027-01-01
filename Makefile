@@ -40,6 +40,10 @@ app-darwin: ## Build bin/sandwarden.app on macOS (native notifications need the 
 	$(MAKE) build TAGS=
 	build/darwin/bundle.sh $(BINARY) $(VERSION) bin
 
+.PHONY: appimage
+appimage: build ## Build a portable AppImage in bin/ (needs the wails3 CLI)
+	build/linux/appimage.sh $(BINARY) $(VERSION)
+
 .PHONY: image
 image: ## Build the Docker image (runtime stage)
 	$(DOCKER) build -t sandwarden:local .

@@ -5,3 +5,4 @@ data/
 .scaffor/
 web/node_modules/
 web/dist/
+build/
