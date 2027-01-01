@@ -5,7 +5,7 @@ import { api } from "@/api/client";
 import { useApiMutation } from "@/hooks/useApiMutation";
 import { CreateSandboxDialog } from "@/components/sandboxes/CreateSandboxDialog";
 import { queryKeys } from "@/store/realtime";
-import { formatTime } from "@/lib/format";
+import { formatBytes, formatTime } from "@/lib/format";
 import { useToasts } from "@/components/Toaster";
 import {
   Badge,
@@ -100,10 +100,15 @@ export function KitsPage() {
   useEffect(() => {
     if (pendingItem === null) return;
     const match = catalog.find((item) => item.name === pendingItem.name && item.store === pendingItem.store);
-    if (!match) return;
-    setInspecting(match);
-    setPendingItem(null);
-  }, [pendingItem, catalog]);
+    if (match) {
+      setInspecting(match);
+      setPendingItem(null);
+      return;
+    }
+    if (items.isFetched && !items.isFetching) {
+      setPendingItem(null);
+    }
+  }, [pendingItem, catalog, items.isFetched, items.isFetching]);
 
   return (
     <>
@@ -184,7 +189,7 @@ export function KitsPage() {
                     <TD className="font-mono text-xs">{template.repository}</TD>
                     <TD className="font-mono text-xs">{template.tag}</TD>
                     <TD className="text-xs text-muted">{template.flavor || "—"}</TD>
-                    <TD className="text-xs text-muted">{formatSize(template.size)}</TD>
+                    <TD className="text-xs text-muted">{template.size ? formatBytes(template.size) : "—"}</TD>
                     <TD className="text-xs text-muted">{formatTime(template.created_at)}</TD>
                     <TD className="text-right">
                       <Button
@@ -661,11 +666,4 @@ function StoreDialog({
 function templateRef(template: Template): string {
   if (!template.repository || !template.tag) return template.id;
   return `${template.repository}:${template.tag}`;
-}
-
-function formatSize(bytes: number): string {
-  if (!bytes) return "—";
-  const gb = bytes / 1024 ** 3;
-  if (gb >= 1) return `${gb.toFixed(2)} GB`;
-  return `${Math.round(bytes / 1024 ** 2)} MB`;
 }

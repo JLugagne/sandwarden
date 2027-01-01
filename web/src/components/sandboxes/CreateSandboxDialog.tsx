@@ -24,7 +24,7 @@ import {
   TextArea,
 } from "@/components/ui";
 import { cn } from "@/lib/cn";
-import { splitList } from "@/lib/format";
+import { splitLines, splitList } from "@/lib/format";
 import { agentMenuGroups } from "@/lib/catalog";
 import type { CreateSandboxRequest, KitItemView, Template, WorkspaceInput } from "@/types";
 
@@ -44,9 +44,16 @@ const AGENTS = [
 
 const EMPTY_WORKSPACES: WorkspaceInput[] = [{ path: "", read_only: false }];
 
+let nextKitArgId = 0;
+function newKitArgId(): string {
+  nextKitArgId += 1;
+  return `kit-arg-${nextKitArgId}`;
+}
+
 /** One kit-argument row of the Advanced tab. An auto row is derived from a
  * selected kit's declared arguments and cannot outlive the selection. */
 interface KitArgRow {
+  id: string;
   key: string;
   value: string;
   required?: boolean;
@@ -134,7 +141,7 @@ export function secretValueReason(value: string): string {
 }
 
 export function firstSecretEnvEntry(env: string): { key: string; reason: string } | null {
-  for (const raw of env.split(/[,\n]/)) {
+  for (const raw of env.split(/\r?\n/)) {
     const line = raw.trim();
     if (!line) continue;
     const separator = line.indexOf("=");
@@ -219,7 +226,7 @@ export function CreateSandboxDialog({
     }
     return [...groups.entries()].sort(([left], [right]) => left.localeCompare(right));
   }, [kitItems.data]);
-  const selectedKits = useMemo(() => splitList(kits), [kits]);
+  const selectedKits = useMemo(() => splitLines(kits), [kits]);
   // Catalogue kits whose declared arguments drive the pre-filled rows: the
   // selected mixins and the agent when it is itself a kit reference.
   const selectedKitItems = useMemo(() => {
@@ -252,14 +259,16 @@ export function CreateSandboxDialog({
   useEffect(() => {
     setKitArgs((current) => {
       const manual = current.filter((row) => !row.auto);
-      const previous = new Map(current.map((row) => [row.key, row.value]));
+      const previous = new Map(current.map((row) => [row.key, row]));
       const auto: KitArgRow[] = [];
       for (const item of selectedKitItems) {
         for (const [name, arg] of Object.entries(item.spec?.arguments ?? {})) {
           const key = `${item.name}.${name}`;
+          const existing = previous.get(key);
           auto.push({
+            id: existing?.id ?? newKitArgId(),
             key,
-            value: previous.get(key) ?? arg.default ?? "",
+            value: existing ? existing.value : arg.default ?? "",
             required: Boolean(arg.required),
             description: arg.description ?? "",
             auto: true,
@@ -307,6 +316,7 @@ export function CreateSandboxDialog({
 
   function reset() {
     setTab("general");
+    setAgent("claude");
     setWorkspaces(EMPTY_WORKSPACES);
     setName("");
     setCPUs("");
@@ -336,7 +346,7 @@ export function CreateSandboxDialog({
 
   function toggleKit(ref: string) {
     setKits((current) => {
-      const refs = splitList(current);
+      const refs = splitLines(current);
       const next = refs.includes(ref) ? refs.filter((item) => item !== ref) : [...refs, ref];
       return next.join("\n");
     });
@@ -345,7 +355,9 @@ export function CreateSandboxDialog({
   async function pickFolder(index: number) {
     try {
       const { path } = await api.fsPick(workspaces[index]?.path || undefined);
-      setWorkspaces((current) => current.map((workspace, i) => (i === index ? { ...workspace, path } : workspace)));
+      if (path) {
+        setWorkspaces((current) => current.map((workspace, i) => (i === index ? { ...workspace, path } : workspace)));
+      }
     } catch (error) {
       toast.push({ tone: "warning", title: "Folder picker unavailable", body: errorMessage(error) });
     }
@@ -383,9 +395,9 @@ export function CreateSandboxDialog({
       memory: memory.trim() || undefined,
       profile: profile.trim() || undefined,
       template: template.trim() || undefined,
-      kits: splitList(kits),
+      kits: splitLines(kits),
       publish: splitList(publish),
-      env: splitList(env),
+      env: splitLines(env),
       deny_network: splitList(denyNetwork),
       network_policy: networkPolicy || undefined,
       clone,
@@ -395,15 +407,18 @@ export function CreateSandboxDialog({
     // Fields disabled by an unsupported installed sbx are omitted entirely so
     // the backend never refuses the create on a flag it cannot run.
     if (!kitArgsUnsupported) payload.kit_args = submittedKitArgs;
-    if (!envFilesUnsupported) payload.env_files = splitList(envFiles);
+    if (!envFilesUnsupported) payload.env_files = splitLines(envFiles);
     if (!skillsUnsupported) payload.skills_mode = skillsMode || undefined;
     if (!staticMcpUnsupported) payload.static_mcp = splitList(staticMcp);
 
     try {
       await api.createSandbox(payload);
     } catch (error) {
+      reported.current = id;
+      const message = errorMessage(error);
+      jobHub.dispatch(id, { kind: "done", error: message });
       setBusy(false);
-      toast.push({ tone: "danger", title: "Create failed", body: errorMessage(error) });
+      toast.push({ tone: "danger", title: "Create failed", body: message });
     }
   }
 
@@ -737,7 +752,7 @@ export function CreateSandboxDialog({
                 <p className="text-xs text-faint">No kit argument. Select a kit mixin or add a row.</p>
               ) : null}
               {kitArgs.map((row, index) => (
-                <div key={`${row.key}-${index}`} className="flex flex-col gap-1">
+                <div key={row.id} className="flex flex-col gap-1">
                   <div className="flex items-center gap-2">
                     <Input
                       value={row.key}
@@ -779,7 +794,7 @@ export function CreateSandboxDialog({
                   size="sm"
                   variant="ghost"
                   disabled={kitArgsUnsupported}
-                  onClick={() => setKitArgs((current) => [...current, { key: "", value: "", auto: false }])}
+                  onClick={() => setKitArgs((current) => [...current, { id: newKitArgId(), key: "", value: "", auto: false }])}
                 >
                   <IconPlus className="size-3.5" /> Add argument
                 </Button>

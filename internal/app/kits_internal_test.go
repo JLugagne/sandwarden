@@ -111,7 +111,7 @@ func TestAttachKitResolvesRemoteKitToCheckout(t *testing.T) {
 		t.Fatalf("result ref = %q, want %q", result.Ref, local)
 	}
 	calls := skillCalls(t, logPath)
-	if !slices.Contains(calls, "kit add alpha "+local) {
+	if !slices.Contains(calls, "kit add -- alpha "+local) {
 		t.Fatalf("sbx did not receive the local checkout: %v", calls)
 	}
 	for _, call := range calls {
@@ -205,13 +205,17 @@ func newKitInspectErrorsStub(t *testing.T) {
 	bin := filepath.Join(t.TempDir(), "sbx")
 	script := `#!/bin/sh
 if [ "$1" = "kit" ] && [ "$2" = "inspect" ]; then
-  case "$4" in
+  shift 2
+  while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do shift; done
+  [ "$1" = "--" ] && shift
+  ref="$1"
+  case "$ref" in
     */badkind)
       printf '%s\n' 'ERROR: manifest: invalid kind "nonsense" (must be "sandbox" or "mixin")' >&2
       exit 1
       ;;
     */needs-args)
-      printf '%s\n' 'ERROR: kit "'"$4"'" requires an argument:' >&2
+      printf '%s\n' 'ERROR: kit "'"$ref"'" requires an argument:' >&2
       printf '\n' >&2
       printf '%s\n' '  repo  spec.yaml:7  GitHub repository to clone' >&2
       printf '\n' >&2
@@ -340,5 +344,159 @@ func TestSandboxMatches(t *testing.T) {
 		if got := sandboxMatches(tc.a, tc.b); got != tc.want {
 			t.Errorf("sandboxMatches(%q, %q) = %v, want %v", tc.a, tc.b, got, tc.want)
 		}
+	}
+}
+
+func TestResolveKitRefRejectsPathTraversalAndSymlinkEscape(t *testing.T) {
+	a, _ := newTestApp(t)
+	reg, _ := registerKitStore(t, a, "git@github.com:acme/kits.git")
+
+	// Create a directory outside the checkout and a symlink inside it pointing outside.
+	outside := t.TempDir()
+	base := storeCheckoutPath(fleet.StoreKits, reg.Slug)
+	link := filepath.Join(base, "escape-link")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+
+	cases := []string{
+		"git+" + reg.URL + "#dir=../../..",
+		"git+" + reg.URL + "#dir=kits/../../..",
+		"git+" + reg.URL + "#dir=" + outside,
+		"git+" + reg.URL + "#dir=escape-link",
+	}
+	for _, ref := range cases {
+		if got := a.resolveKitRef(ref); got != ref {
+			t.Errorf("resolveKitRef(%q) = %q, want unchanged ref", ref, got)
+		}
+	}
+	if got := kitReference(*reg, "../outside"); got != "" {
+		t.Errorf("kitReference(../outside) = %q, want empty", got)
+	}
+	if got := kitReference(*reg, outside); got != "" {
+		t.Errorf("kitReference(abs) = %q, want empty", got)
+	}
+}
+
+func TestResolveKitRefChecksFragmentRef(t *testing.T) {
+	a, _ := newTestApp(t)
+	reg, local := registerKitStore(t, a, "git@github.com:acme/kits.git")
+
+	match := "git+" + reg.URL + "#dir=kits/go-agent&ref=v1"
+	if got := a.resolveKitRef(match); got != local {
+		t.Errorf("resolveKitRef(%q) = %q, want %q", match, got, local)
+	}
+
+	mismatch := "git+" + reg.URL + "#dir=kits/go-agent&ref=v2"
+	if got := a.resolveKitRef(mismatch); got != mismatch {
+		t.Errorf("resolveKitRef(%q) = %q, want unchanged ref for mismatched revision", mismatch, got)
+	}
+}
+
+func TestCreateAndUpdateKitStoreValidateAuthURL(t *testing.T) {
+	ctx := context.Background()
+	a, _ := newTestApp(t)
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+
+	_, err := a.CreateKitStore(ctx, StoreInput{
+		Name: "bad",
+		URL:  "https://github.com/acme/kits.git",
+		Auth: "ssh",
+	})
+	if err == nil {
+		t.Fatal("CreateKitStore accepted ssh auth with https URL")
+	}
+
+	reg, err := a.Fleet.CreateStore(fleet.StoreReg{Kind: fleet.StoreKits, Name: "ok", URL: "https://github.com/acme/kits.git"})
+	if err != nil {
+		t.Fatalf("create store: %v", err)
+	}
+	if _, err := a.UpdateKitStore(ctx, reg.Slug, StoreInput{
+		Name: "ok",
+		URL:  "https://github.com/acme/kits.git",
+		Auth: "ssh",
+	}); err == nil {
+		t.Fatal("UpdateKitStore accepted ssh auth with https URL")
+	}
+}
+
+func TestDeleteKitStoreCleansUpAndNotifies(t *testing.T) {
+	ctx := context.Background()
+	a, _ := newTestApp(t)
+	reg, _ := registerKitStore(t, a, "git@github.com:acme/kits.git")
+	checkout := storeCheckoutPath(fleet.StoreKits, reg.Slug)
+
+	events, unsub := a.Hub.Subscribe()
+	defer unsub()
+
+	if err := a.DeleteKitStore(ctx, reg.Slug); err != nil {
+		t.Fatalf("DeleteKitStore: %v", err)
+	}
+	if _, ok := a.Fleet.Store(fleet.StoreKits, reg.Slug); ok {
+		t.Fatal("store registration still exists")
+	}
+	items, err := a.Store.ListKitItems(ctx, reg.Slug)
+	if err != nil {
+		t.Fatalf("list items: %v", err)
+	}
+	if len(items) != 0 {
+		t.Fatalf("catalog items not deleted: %+v", items)
+	}
+	if _, err := os.Stat(checkout); !os.IsNotExist(err) {
+		t.Fatalf("checkout still exists: %v", err)
+	}
+	waitForTopic(t, events, TopicKits)
+}
+
+func TestSyncKitStorePreservesCatalogWhenAllKitsFail(t *testing.T) {
+	ctx := context.Background()
+	a, _ := newTestApp(t)
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	newKitInspectErrorsStub(t)
+
+	src := newKitRepoWithSpecs(t, map[string]string{
+		"badkind": "schemaVersion: \"2\"\nkind: nonsense\nname: bad-kind\n",
+	})
+	reg, err := a.Fleet.CreateStore(fleet.StoreReg{Kind: fleet.StoreKits, Name: "kitbox", URL: "file://" + src})
+	if err != nil {
+		t.Fatalf("create store: %v", err)
+	}
+	seed := []store.KitItem{{Store: reg.Slug, Name: "previous-good", RelPath: "good"}}
+	if err := a.Store.ReplaceKitItems(ctx, reg.Slug, seed); err != nil {
+		t.Fatalf("seed catalog: %v", err)
+	}
+
+	if _, err := a.syncKitStore(ctx, reg); err == nil {
+		t.Fatal("syncKitStore returned nil when all discovered kits failed")
+	}
+	items, err := a.Store.ListKitItems(ctx, reg.Slug)
+	if err != nil {
+		t.Fatalf("list kit items: %v", err)
+	}
+	if len(items) != 1 || items[0].Name != "previous-good" {
+		t.Fatalf("previous catalog was wiped: %+v", items)
+	}
+	states, err := a.Store.StoreStates(ctx, string(fleet.StoreKits))
+	if err != nil {
+		t.Fatalf("store states: %v", err)
+	}
+	if !strings.Contains(states[reg.Slug].Error, "badkind") {
+		t.Fatalf("sync error not recorded: %q", states[reg.Slug].Error)
+	}
+}
+
+func TestKitValidateRejectsTraversal(t *testing.T) {
+	ctx := context.Background()
+	a, _ := newTestApp(t)
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	reg, err := a.Fleet.CreateStore(fleet.StoreReg{Kind: fleet.StoreKits, Name: "acme", URL: "git@github.com:acme/kits.git"})
+	if err != nil {
+		t.Fatalf("create store: %v", err)
+	}
+	if err := a.Store.ReplaceKitItems(ctx, reg.Slug, []store.KitItem{{Store: reg.Slug, Name: "evil", RelPath: "../../etc"}}); err != nil {
+		t.Fatalf("seed item: %v", err)
+	}
+	if _, err := a.KitValidate(ctx, reg.Slug, "evil"); err == nil {
+		t.Fatal("KitValidate accepted a traversal path")
 	}
 }

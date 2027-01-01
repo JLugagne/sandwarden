@@ -81,3 +81,13 @@ func TestApplyMountsAgentsFileReadOnly(t *testing.T) {
 		}
 	}
 }
+
+func TestEnsureAgentsFileRejectsDirectory(t *testing.T) {
+	a, _ := newTestApp(t)
+	if err := os.MkdirAll(a.agentsFilePath(), 0o755); err != nil {
+		t.Fatalf("mkdir agents path: %v", err)
+	}
+	if _, err := a.ensureAgentsFile(); err == nil {
+		t.Fatal("ensureAgentsFile accepted a directory instead of a regular file")
+	}
+}

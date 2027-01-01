@@ -23,7 +23,7 @@ func migrateCmd(opts *Options) *cobra.Command {
 			migrated := 0
 			already := 0
 			for _, s := range core.Fleet.Sandboxes() {
-				changed, err := core.Fleet.MigrateSandbox(s.Slug)
+				changed, err := core.MigrateSandbox(s.Slug)
 				if err != nil {
 					return fmt.Errorf("migrate %s: %w", s.Slug, err)
 				}

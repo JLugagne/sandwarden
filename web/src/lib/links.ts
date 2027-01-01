@@ -10,6 +10,13 @@ function resolve(href: string): URL | null {
   }
 }
 
+function isDangerousHref(href: string, resolved: URL | null): boolean {
+  const stripped = href.replace(/[\u0000-\u0020\u007f]+/g, "").toLowerCase();
+  if (DANGEROUS_SCHEMES.some((scheme) => stripped.startsWith(scheme))) return true;
+  if (resolved && DANGEROUS_SCHEMES.includes(resolved.protocol.toLowerCase())) return true;
+  return false;
+}
+
 function isExternal(url: URL): boolean {
   return (url.protocol === "http:" || url.protocol === "https:") && url.origin !== window.location.origin;
 }
@@ -30,11 +37,11 @@ export function installLinkGuard(): void {
       if (!anchor) return;
       const href = anchor.getAttribute("href") ?? "";
       if (href === "" || href.startsWith("#")) return;
-      if (DANGEROUS_SCHEMES.some((scheme) => href.trim().toLowerCase().startsWith(scheme))) {
+      const url = resolve(href);
+      if (isDangerousHref(href, url)) {
         event.preventDefault();
         return;
       }
-      const url = resolve(href);
       if (!url || !isExternal(url)) return;
       event.preventDefault();
       void Browser.OpenURL(url.toString());
@@ -46,11 +53,11 @@ export function installLinkGuard(): void {
   window.open = ((url?: string | URL, target?: string, features?: string) => {
     const href = url === undefined ? "" : String(url);
     const resolved = resolve(href);
-    if (resolved && isExternal(resolved)) {
-      void Browser.OpenURL(resolved.toString());
+    if (isDangerousHref(href, resolved)) {
       return null;
     }
-    if (DANGEROUS_SCHEMES.some((scheme) => href.trim().toLowerCase().startsWith(scheme))) {
+    if (resolved && isExternal(resolved)) {
+      void Browser.OpenURL(resolved.toString());
       return null;
     }
     return nativeOpen(url, target, features);

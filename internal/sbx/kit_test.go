@@ -41,7 +41,7 @@ func TestKitAddArgs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read log: %v", err)
 	}
-	if got, want := string(raw), "kit add box ./mcp-postgres\n"; got != want {
+	if got, want := string(raw), "kit add -- box ./mcp-postgres\n"; got != want {
 		t.Fatalf("argv = %q, want %q", got, want)
 	}
 }
@@ -56,7 +56,7 @@ func TestKitAddPassesKitArgs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read log: %v", err)
 	}
-	if got, want := string(raw), "kit add box ./mcp-postgres --kit-arg repo=acme/app --kit-arg mcp.strict=true\n"; got != want {
+	if got, want := string(raw), "kit add --kit-arg repo=acme/app --kit-arg mcp.strict=true -- box ./mcp-postgres\n"; got != want {
 		t.Fatalf("argv = %q, want %q", got, want)
 	}
 }

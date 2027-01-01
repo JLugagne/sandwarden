@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/JLugagne/sandwarden/internal/kits"
 	"github.com/JLugagne/sandwarden/internal/sbx"
 )
 
@@ -23,6 +24,9 @@ func validateStoreInput(input StoreInput) error {
 	}
 	if strings.TrimSpace(input.URL) == "" {
 		return errors.New("store url is required")
+	}
+	if err := kits.ValidateAuthURL(input.URL, kits.Auth(strings.TrimSpace(input.Auth))); err != nil {
+		return err
 	}
 	return nil
 }

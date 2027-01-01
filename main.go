@@ -51,7 +51,7 @@ func runGUI(opts *cli.Options) error {
 
 	client := sbx.New(opts.Socket)
 	if _, err := client.ListSandboxes(context.Background()); err != nil {
-		log.Printf("warning: cannot reach sandboxd (%s): %v", sbx.SocketPath(), err)
+		log.Printf("warning: cannot reach sandboxd (%s): %v", client.SocketPath(), err)
 	}
 
 	core := app.New(client, st, fl)

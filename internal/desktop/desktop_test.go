@@ -558,3 +558,43 @@ func TestSandboxPolicyActionValidation(t *testing.T) {
 		t.Fatalf("expected 2 policy actions, got %d", got)
 	}
 }
+
+func TestListSecretsNormalizesHostOnlyButKeepsGlobalDistinct(t *testing.T) {
+	script := filepath.Join(t.TempDir(), "fake-sbx")
+	content := `#!/bin/sh
+if [ "$1" = "secret" ] && [ "$2" = "ls" ]; then
+  printf '{"secrets":[{"scope":"host-only","type":"registry","name":"ghcr.io","secret":"***"},{"scope":"global","type":"service","name":"github","secret":"***"}],"custom_secrets":[]}'
+fi
+exit 0
+`
+	if err := os.WriteFile(script, []byte(content), 0o755); err != nil {
+		t.Fatalf("write fake sbx: %v", err)
+	}
+	t.Setenv("SBX_BINARY", script)
+
+	d, _, _ := newTestDesktop(t)
+
+	hostOnly, err := d.ListSecrets("host-only")
+	if err != nil {
+		t.Fatalf("ListSecrets host-only: %v", err)
+	}
+	if len(hostOnly.Stored) != 1 || hostOnly.Stored[0].Name != "ghcr.io" {
+		t.Fatalf("host-only stored = %+v", hostOnly.Stored)
+	}
+	global, err := d.ListSecrets("global")
+	if err != nil {
+		t.Fatalf("ListSecrets global: %v", err)
+	}
+	if len(global.Stored) != 1 || global.Stored[0].Name != "github" {
+		t.Fatalf("global stored = %+v", global.Stored)
+	}
+}
+
+func TestHealthUsesClientSocket(t *testing.T) {
+	d, core, _ := newTestDesktop(t, "box")
+	t.Setenv("SBX_BINARY", "/nonexistent-sbx-binary")
+	health := d.Health()
+	if health.Socket != core.Sbx.SocketPath() {
+		t.Fatalf("Health socket = %q, want client socket %q", health.Socket, core.Sbx.SocketPath())
+	}
+}

@@ -25,6 +25,14 @@ const (
 	// its captured stdout/stderr pipes open (grandchildren inherit them).
 	childWaitDelay = 2 * time.Second
 
+	// defaultDialTimeout bounds establishing a connection to the daemon socket.
+	defaultDialTimeout = 10 * time.Second
+
+	// defaultResponseHeaderTimeout bounds waiting for response headers on
+	// non-streaming daemon requests. StreamEvents uses a separate client with no
+	// response-header timeout.
+	defaultResponseHeaderTimeout = 30 * time.Second
+
 	// MaxConcurrentCLI caps the short sbx CLI calls one Client runs at once, so
 	// background sweeps cannot flood the daemon with parallel sessions.
 	// Streaming commands (Exec, CreateSandbox, RunCLI) are not counted.
@@ -34,9 +42,11 @@ const (
 // Client talks to the local sandboxd daemon over its unix socket using the
 // daemon's HTTP (REST) API.
 type Client struct {
-	http     *http.Client
-	base     string
-	cliSlots chan struct{}
+	http       *http.Client
+	streamHTTP *http.Client
+	socketPath string
+	base       string
+	cliSlots   chan struct{}
 	// versionMu guards the cached `sbx version` result. The zero value is ready
 	// to use, so a hand-built Client still works. now and versionTTL are test
 	// seams: both fall back to the real clock and defaultVersionTTL when nil/zero.
@@ -44,8 +54,18 @@ type Client struct {
 	versions      Versions
 	versionAt     time.Time
 	versionTTL    time.Duration
+	versionGen    uint64
 	versionLoaded bool
 	now           func() time.Time
+}
+
+// SocketPath returns the unix socket path this client connects to, falling back
+// to the default SocketPath when empty.
+func (c *Client) SocketPath() string {
+	if c.socketPath != "" {
+		return c.socketPath
+	}
+	return SocketPath()
 }
 
 // SocketPath resolves the sandboxd unix socket path. Precedence: DOCKER_SANDBOXES_API,
@@ -66,16 +86,23 @@ func New(socketPath string) *Client {
 	if socketPath == "" {
 		socketPath = SocketPath()
 	}
+	dial := func(ctx context.Context, _, _ string) (net.Conn, error) {
+		d := net.Dialer{Timeout: defaultDialTimeout}
+		return d.DialContext(ctx, "unix", socketPath)
+	}
 	tr := &http.Transport{
-		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			var d net.Dialer
-			return d.DialContext(ctx, "unix", socketPath)
-		},
+		DialContext:           dial,
+		ResponseHeaderTimeout: defaultResponseHeaderTimeout,
+	}
+	streamTr := &http.Transport{
+		DialContext: dial,
 	}
 	return &Client{
-		http:     &http.Client{Transport: tr},
-		base:     "http://sandboxd",
-		cliSlots: make(chan struct{}, MaxConcurrentCLI),
+		http:       &http.Client{Transport: tr},
+		streamHTTP: &http.Client{Transport: streamTr},
+		socketPath: socketPath,
+		base:       "http://sandboxd",
+		cliSlots:   make(chan struct{}, MaxConcurrentCLI),
 	}
 }
 
@@ -147,48 +174,85 @@ func decodeError(resp *http.Response) error {
 	return &APIError{Status: resp.StatusCode, Message: payload.Message}
 }
 
-// runCLI executes the sbx binary, optionally piping stdin and teeing combined
-// output to a stream. It returns the captured output; on a non-zero exit the
-// error carries the CLI's own message so callers can surface it directly.
-func (c *Client) runCLI(ctx context.Context, stdin io.Reader, stream io.Writer, args ...string) (string, error) {
+// syncWriter serializes concurrent stdout/stderr writes into a shared stream.
+type syncWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (s *syncWriter) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.w.Write(p)
+}
+
+// runCLIStreams executes the sbx binary with stdout and stderr captured
+// separately, optionally piping stdin and teeing output to stream. On a
+// non-zero exit the error carries stderr (and stdout if needed) so callers can
+// surface CLI messages directly.
+func (c *Client) runCLIStreams(ctx context.Context, stdin io.Reader, stream io.Writer, args ...string) (string, string, error) {
 	release, err := c.acquireCLI(ctx)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	defer release()
 	cmd := cliCommand(ctx, args...)
-	var buf bytes.Buffer
-	var out io.Writer = &buf
+	var stdoutBuf, stderrBuf bytes.Buffer
 	if stream != nil {
-		out = io.MultiWriter(&buf, stream)
+		sw := &syncWriter{w: stream}
+		cmd.Stdout = io.MultiWriter(&stdoutBuf, sw)
+		cmd.Stderr = io.MultiWriter(&stderrBuf, sw)
+	} else {
+		cmd.Stdout = &stdoutBuf
+		cmd.Stderr = &stderrBuf
 	}
-	cmd.Stdout = out
-	cmd.Stderr = out
 	if stdin != nil {
 		cmd.Stdin = stdin
 	}
 	runErr := cmd.Run()
-	captured := buf.String()
+	stdout := stdoutBuf.String()
+	stderr := stderrBuf.String()
 	if runErr != nil {
 		if ctx.Err() != nil {
-			return captured, ctx.Err()
+			return stdout, stderr, ctx.Err()
 		}
-		msg := strings.TrimSpace(captured)
+		combined := combineOutput(stderr, stdout)
+		msg := strings.TrimSpace(combined)
 		if msg == "" {
 			msg = runErr.Error()
 		}
 		if daemonRestartNotice(msg) {
-			return captured, newDaemonRestartError(msg)
+			return stdout, stderr, newDaemonRestartError(msg)
 		}
-		return captured, errors.New(msg)
+		return stdout, stderr, errors.New(msg)
 	}
-	return captured, nil
+	return stdout, stderr, nil
 }
 
-// decodeCLIJSON unmarshals into v the JSON value embedded in the combined sbx
-// output raw. runCLI merges stderr into stdout, so CLI diagnostics (keychain
-// fallbacks, WARN lines) usually precede the payload. It returns an error when
-// raw holds no decodable JSON value.
+func combineOutput(first, second string) string {
+	f := strings.TrimSpace(first)
+	s := strings.TrimSpace(second)
+	switch {
+	case f != "" && s != "":
+		return f + "\n" + s
+	case f != "":
+		return f
+	default:
+		return s
+	}
+}
+
+// runCLI executes the sbx binary, optionally piping stdin and teeing output to
+// a stream. It returns stdout on success; on a non-zero exit the error carries
+// the CLI's stderr/stdout message so callers can surface it directly.
+func (c *Client) runCLI(ctx context.Context, stdin io.Reader, stream io.Writer, args ...string) (string, error) {
+	stdout, _, err := c.runCLIStreams(ctx, stdin, stream, args...)
+	return stdout, err
+}
+
+// decodeCLIJSON unmarshals into v the JSON value embedded in sbx stdout raw.
+// It skips non-JSON lines so callers remain tolerant of CLI banner text. It
+// returns an error when raw holds no decodable JSON value.
 func decodeCLIJSON(raw string, v any) error {
 	for offset := 0; offset < len(raw); {
 		line := raw[offset:]
@@ -224,7 +288,16 @@ func (c *Client) acquireCLI(ctx context.Context) (func(), error) {
 
 func cliCommand(ctx context.Context, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, BinaryPath(), args...)
-	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if cmd.Process == nil {
+			return nil
+		}
+		if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM); err != nil {
+			return cmd.Process.Signal(syscall.SIGTERM)
+		}
+		return nil
+	}
 	cmd.WaitDelay = childWaitDelay
 	return cmd
 }

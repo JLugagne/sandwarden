@@ -188,7 +188,7 @@ func (c *Client) KitInspect(ctx context.Context, ref string) (KitSpec, error) {
 	if ref == "" {
 		return KitSpec{}, errors.New("kit reference is required")
 	}
-	raw, err := c.runCLI(ctx, nil, nil, "kit", "inspect", "--json", ref)
+	raw, _, err := c.runCLIStreams(ctx, nil, nil, "kit", "inspect", "--json", "--", ref)
 	if err != nil {
 		return KitSpec{}, err
 	}
@@ -206,7 +206,7 @@ func (c *Client) KitValidate(ctx context.Context, ref string) (string, error) {
 	if ref == "" {
 		return "", errors.New("kit reference is required")
 	}
-	return c.runCLI(ctx, nil, nil, "kit", "validate", ref)
+	return c.runCLI(ctx, nil, nil, "kit", "validate", "--", ref)
 }
 
 // KitAdd runs `sbx kit add SANDBOX REF`: sbx recreates the sandbox's container
@@ -224,7 +224,7 @@ func (c *Client) KitAdd(ctx context.Context, sandbox, ref string, kitArgs []stri
 	if ref == "" {
 		return "", errors.New("kit reference is required")
 	}
-	args := []string{"kit", "add", sandbox, ref}
+	args := []string{"kit", "add"}
 	for _, kitArg := range kitArgs {
 		kitArg = strings.TrimSpace(kitArg)
 		if kitArg == "" {
@@ -235,5 +235,6 @@ func (c *Client) KitAdd(ctx context.Context, sandbox, ref string, kitArgs []stri
 		}
 		args = append(args, "--kit-arg", kitArg)
 	}
+	args = append(args, "--", sandbox, ref)
 	return c.runCLI(ctx, nil, stream, args...)
 }

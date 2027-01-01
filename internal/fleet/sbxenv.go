@@ -68,19 +68,7 @@ func (e *Sbxenv) Clone() *Sbxenv {
 	if len(e.Kits) > 0 {
 		c.Kits = make([]any, len(e.Kits))
 		for i, k := range e.Kits {
-			switch v := k.(type) {
-			case SbxenvKitEntry:
-				v.Args = append(yaml.MapSlice(nil), v.Args...)
-				c.Kits[i] = v
-			case *SbxenvKitEntry:
-				if v != nil {
-					cp := *v
-					cp.Args = append(yaml.MapSlice(nil), v.Args...)
-					c.Kits[i] = &cp
-				}
-			default:
-				c.Kits[i] = k
-			}
+			c.Kits[i] = cloneAny(k)
 		}
 	}
 	if e.Workspace != nil {
@@ -91,7 +79,7 @@ func (e *Sbxenv) Clone() *Sbxenv {
 		c.AdditionalWorkspaces = append([]SbxenvAdditionalWorkspace(nil), e.AdditionalWorkspaces...)
 	}
 	if len(e.Env) > 0 {
-		c.Env = append(yaml.MapSlice(nil), e.Env...)
+		c.Env = cloneMapSlice(e.Env)
 	}
 	if len(e.Ports) > 0 {
 		c.Ports = append([]SbxenvPort(nil), e.Ports...)
@@ -176,8 +164,8 @@ func ApplySbxenvToSandbox(sb *Sandbox) {
 			sb.Spec.Environment.Variables = make(map[string]string, len(env.Env))
 		}
 		for _, item := range env.Env {
-			key := fmt.Sprint(item.Key)
-			sb.Spec.Environment.Variables[key] = fmt.Sprint(item.Value)
+			key := yamlScalarString(item.Key)
+			sb.Spec.Environment.Variables[key] = yamlScalarString(item.Value)
 		}
 	}
 	hasCreateFields := env.Workspace != nil || len(env.AdditionalWorkspaces) > 0 || len(env.Kits) > 0 || len(env.Ports) > 0
@@ -187,96 +175,112 @@ func ApplySbxenvToSandbox(sb *Sandbox) {
 	if sb.App.Create == nil {
 		return
 	}
-	if env.Workspace != nil || len(env.AdditionalWorkspaces) > 0 {
-		var workspaces []string
-		if env.Workspace != nil && strings.TrimSpace(env.Workspace.Path) != "" {
-			primaryPath := strings.TrimSpace(env.Workspace.Path)
-			// Preserve a custom mount target on the primary workspace from sandwarden.yaml,
-			// since sbxenv.yaml's workspace block cannot express target.
-			if len(sb.App.Create.Workspaces) > 0 {
-				origPath, origTarget, origRO := sbxenvSplitWorkspace(sb.App.Create.Workspaces[0])
-				if !origRO && origPath == primaryPath && origTarget != "" {
-					primaryPath += ":" + origTarget
-				}
-			}
-			workspaces = append(workspaces, primaryPath)
-			sb.App.Create.Clone = env.Workspace.Clone
+	hasWritable := false
+	for _, raw := range sb.App.Create.Workspaces {
+		if _, _, ro := sbxenvSplitWorkspace(raw); !ro {
+			hasWritable = true
+			break
 		}
-		for _, ws := range env.AdditionalWorkspaces {
-			p := strings.TrimSpace(ws.Path)
-			if p == "" {
-				continue
+	}
+	var workspaces []string
+	if env.Workspace != nil && strings.TrimSpace(env.Workspace.Path) != "" {
+		primaryPath := strings.TrimSpace(env.Workspace.Path)
+		// Preserve a custom mount target on the primary workspace from sandwarden.yaml,
+		// since sbxenv.yaml's workspace block cannot express target.
+		if len(sb.App.Create.Workspaces) > 0 {
+			origPath, origTarget, origRO := sbxenvSplitWorkspace(sb.App.Create.Workspaces[0])
+			if !origRO && origPath == primaryPath && origTarget != "" {
+				primaryPath += ":" + origTarget
 			}
-			if t := strings.TrimSpace(ws.Target); t != "" {
-				workspaces = append(workspaces, p+":"+t)
+		}
+		workspaces = append(workspaces, primaryPath)
+	}
+	if env.Workspace != nil {
+		sb.App.Create.Clone = env.Workspace.Clone
+	} else if hasWritable {
+		// Clearing the workspace in sbxenv.yaml also clears clone; when
+		// sandwarden.yaml had no writable workspace, clone: true could not be
+		// expressed in sbxenv.yaml and is preserved from the sidecar.
+		sb.App.Create.Clone = false
+	}
+	for _, ws := range env.AdditionalWorkspaces {
+		p := strings.TrimSpace(ws.Path)
+		if p == "" {
+			continue
+		}
+		if t := strings.TrimSpace(ws.Target); t != "" {
+			workspaces = append(workspaces, p+":"+t)
+		} else {
+			workspaces = append(workspaces, p)
+		}
+	}
+	// Preserve read-only workspace entries stored only in sandwarden.yaml.
+	for _, raw := range sb.App.Create.Workspaces {
+		if _, _, ro := sbxenvSplitWorkspace(raw); ro {
+			workspaces = append(workspaces, strings.TrimSpace(raw))
+		}
+	}
+	sb.App.Create.Workspaces = workspaces
+
+	var kits []string
+	var kitArgs []string
+	matchedRefs := make([]string, 0, len(env.Kits))
+	for _, raw := range env.Kits {
+		src, args := extractSbxenvKit(raw)
+		if src == "" {
+			continue
+		}
+		kits = append(kits, src)
+		matchedRefs = append(matchedRefs, src)
+		kitName := SbxenvKitName(src)
+		for _, item := range args {
+			key := yamlScalarString(item.Key)
+			val := yamlScalarString(item.Value)
+			if kitName != "" {
+				kitArgs = append(kitArgs, kitName+"."+key+"="+val)
 			} else {
-				workspaces = append(workspaces, p)
+				kitArgs = append(kitArgs, key+"="+val)
 			}
-		}
-		// Preserve read-only workspace entries stored only in sandwarden.yaml.
-		for _, raw := range sb.App.Create.Workspaces {
-			if _, _, ro := sbxenvSplitWorkspace(raw); ro {
-				workspaces = append(workspaces, strings.TrimSpace(raw))
-			}
-		}
-		sb.App.Create.Workspaces = workspaces
-	}
-	if len(env.Kits) > 0 {
-		var kits []string
-		var kitArgs []string
-		matchedRefs := make([]string, 0, len(env.Kits))
-		for _, raw := range env.Kits {
-			src, args := extractSbxenvKit(raw)
-			if src == "" {
-				continue
-			}
-			kits = append(kits, src)
-			matchedRefs = append(matchedRefs, src)
-			kitName := SbxenvKitName(src)
-			for _, item := range args {
-				key := fmt.Sprint(item.Key)
-				val := fmt.Sprint(item.Value)
-				if kitName != "" {
-					kitArgs = append(kitArgs, kitName+"."+key+"="+val)
-				} else {
-					kitArgs = append(kitArgs, key+"="+val)
-				}
-			}
-		}
-		// Preserve scoped kitArgs stored in sandwarden.yaml whose selector
-		// doesn't match any kit in sbxenv.yaml (so they aren't dropped on reload).
-		for _, raw := range sb.App.Create.KitArgs {
-			raw = strings.TrimSpace(raw)
-			if raw == "" {
-				continue
-			}
-			left, _, ok := strings.Cut(raw, "=")
-			if !ok {
-				continue
-			}
-			selector, _, scoped := sbxenvSplitKitArg(strings.TrimSpace(left))
-			if scoped && sbxenvMatchKit(matchedRefs, selector) < 0 {
-				kitArgs = append(kitArgs, raw)
-			}
-		}
-		sb.App.Create.Kits = kits
-		if len(kitArgs) > 0 {
-			sb.App.Create.KitArgs = kitArgs
 		}
 	}
-	if len(env.Ports) > 0 {
-		publish := make([]string, 0, len(env.Ports))
-		for _, p := range env.Ports {
-			publish = append(publish, formatSbxenvPort(p))
+	// Preserve kitArgs that sbxenv.yaml cannot represent: scoped args whose
+	// selector does not match any kit in sbxenv.yaml, and bare args when
+	// sbxenv.yaml lists no kits at all.
+	for _, raw := range sb.App.Create.KitArgs {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
 		}
-		// Preserve host-IP-bound publish entries stored only in sandwarden.yaml.
-		for _, raw := range sb.App.Create.Publish {
-			if _, err := ParseSbxenvPort(raw); err != nil {
-				publish = append(publish, strings.TrimSpace(raw))
-			}
+		left, _, ok := strings.Cut(raw, "=")
+		if !ok {
+			continue
 		}
-		sb.App.Create.Publish = publish
+		selector, _, scoped := sbxenvSplitKitArg(strings.TrimSpace(left), matchedRefs)
+		if (scoped && sbxenvMatchKit(matchedRefs, selector) < 0) || (!scoped && len(matchedRefs) == 0) {
+			kitArgs = append(kitArgs, raw)
+		}
 	}
+	sb.App.Create.Kits = kits
+	sb.App.Create.KitArgs = kitArgs
+
+	var publish []string
+	for _, p := range env.Ports {
+		publish = append(publish, formatSbxenvPort(p))
+	}
+	// Preserve host-IP-bound publish entries stored only in sandwarden.yaml.
+	for _, raw := range sb.App.Create.Publish {
+		if _, err := ParseSbxenvPort(raw); err != nil {
+			publish = append(publish, strings.TrimSpace(raw))
+		}
+	}
+	sb.App.Create.Publish = publish
+}
+
+func yamlScalarString(v any) string {
+	if v == nil {
+		return ""
+	}
+	return fmt.Sprint(v)
 }
 
 // extractSbxenvKit reads a kits: list item decoded from YAML.
@@ -308,9 +312,9 @@ func extractSbxenvKit(raw any) (string, yaml.MapSlice) {
 		var src string
 		var args yaml.MapSlice
 		for _, item := range v {
-			switch fmt.Sprint(item.Key) {
+			switch yamlScalarString(item.Key) {
 			case "source":
-				src = strings.TrimSpace(fmt.Sprint(item.Value))
+				src = strings.TrimSpace(yamlScalarString(item.Value))
 			case "args":
 				switch rawArgs := item.Value.(type) {
 				case map[string]any:
@@ -419,12 +423,27 @@ func sbxenvSplitWorkspace(raw string) (string, string, bool) {
 		readOnly = true
 		value = strings.TrimSpace(strings.TrimSuffix(value, ":ro"))
 	}
+	searchFrom := 0
+	if hasWindowsDrivePrefix(value) {
+		searchFrom = 2
+	}
 	path, target := value, ""
-	if idx := strings.Index(value, ":"); idx >= 0 {
-		path = strings.TrimSpace(value[:idx])
-		target = strings.TrimSpace(value[idx+1:])
+	if idx := strings.IndexByte(value[searchFrom:], ':'); idx >= 0 {
+		split := searchFrom + idx
+		path = strings.TrimSpace(value[:split])
+		target = strings.TrimSpace(value[split+1:])
 	}
 	return path, target, readOnly
+}
+
+func hasWindowsDrivePrefix(s string) bool {
+	if len(s) < 3 || s[1] != ':' {
+		return false
+	}
+	if !((s[0] >= 'a' && s[0] <= 'z') || (s[0] >= 'A' && s[0] <= 'Z')) {
+		return false
+	}
+	return s[2] == '\\' || s[2] == '/'
 }
 
 // sbxenvKits maps create.kits and create.kitArgs onto the sbxenv kits list. A
@@ -470,7 +489,7 @@ func sbxenvKits(c *SandboxCreate, report *[]string) []any {
 			sbxenvUnsupported(report, fmt.Sprintf("create.kitArgs[%d] (%s)", i, raw), "a kit argument must be name=value")
 			continue
 		}
-		selector, name, scoped := sbxenvSplitKitArg(strings.TrimSpace(left))
+		selector, name, scoped := sbxenvSplitKitArg(strings.TrimSpace(left), refs)
 		if name == "" {
 			sbxenvUnsupported(report, fmt.Sprintf("create.kitArgs[%d] (%s)", i, raw), "the argument name is empty")
 			continue
@@ -508,7 +527,25 @@ func sbxenvKits(c *SandboxCreate, report *[]string) []any {
 	return out
 }
 
-func sbxenvSplitKitArg(left string) (selector, name string, scoped bool) {
+func sbxenvSplitKitArg(left string, refs []string) (selector, name string, scoped bool) {
+	bestLen := -1
+	for _, ref := range refs {
+		for _, candidate := range []string{ref, SbxenvKitName(ref)} {
+			if candidate == "" {
+				continue
+			}
+			prefix := candidate + "."
+			if strings.HasPrefix(left, prefix) && len(candidate) > bestLen {
+				bestLen = len(candidate)
+				selector = candidate
+				name = left[len(prefix):]
+				scoped = true
+			}
+		}
+	}
+	if scoped {
+		return selector, name, true
+	}
 	if idx := strings.Index(left, "."); idx > 0 {
 		return left[:idx], left[idx+1:], true
 	}
@@ -563,7 +600,7 @@ func sbxenvLastSegment(value string) string {
 func sortMapSlice(items yaml.MapSlice) yaml.MapSlice {
 	out := append(yaml.MapSlice(nil), items...)
 	sort.SliceStable(out, func(i, j int) bool {
-		return fmt.Sprint(out[i].Key) < fmt.Sprint(out[j].Key)
+		return yamlScalarString(out[i].Key) < yamlScalarString(out[j].Key)
 	})
 	return out
 }

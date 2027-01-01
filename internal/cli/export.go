@@ -43,14 +43,20 @@ func exportCmd(opts *Options) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			sbxenvReport(cmd, result)
 			if output == "" {
-				_, err = cmd.OutOrStdout().Write(result.Document)
+				if _, err := cmd.OutOrStdout().Write(result.Document); err != nil {
+					return err
+				}
+				sbxenvReport(cmd, result)
+				return nil
+			}
+			if err := os.MkdirAll(filepath.Dir(output), 0o755); err != nil {
 				return err
 			}
 			if err := os.WriteFile(output, result.Document, 0o644); err != nil {
 				return err
 			}
+			sbxenvReport(cmd, result)
 			_, err = fmt.Fprintln(cmd.OutOrStdout(), "wrote "+output)
 			return err
 		},

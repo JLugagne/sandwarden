@@ -68,10 +68,7 @@ func acquire(dir, name string, wait time.Duration) (*Lock, error) {
 		return nil, fmt.Errorf("create config dir: %w", err)
 	}
 	path := filepath.Join(dir, name)
-	key, err := filepath.Abs(path)
-	if err != nil {
-		key = path
-	}
+	key := lockKey(dir, name)
 
 	gate := lockGate(key)
 	deadline := time.Now().Add(wait)
@@ -110,6 +107,23 @@ func (l *Lock) Release() error {
 		l.err = closeErr
 	})
 	return l.err
+}
+
+// lockKey resolves symlinks (best-effort) so concurrent acquisitions through
+// symlinked paths share the same in-process gate.
+func lockKey(dir, name string) string {
+	resolvedDir := dir
+	if realDir, err := filepath.EvalSymlinks(dir); err == nil {
+		resolvedDir = realDir
+	}
+	path := filepath.Join(resolvedDir, name)
+	if realPath, err := filepath.EvalSymlinks(path); err == nil {
+		path = realPath
+	}
+	if abs, err := filepath.Abs(path); err == nil {
+		return abs
+	}
+	return path
 }
 
 // lockGates serializes acquisitions inside one process, keyed by absolute lock

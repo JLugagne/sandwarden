@@ -97,3 +97,84 @@ func TestApplyFixesReadOnlyDrift(t *testing.T) {
 		t.Fatalf("live binds of %s: %+v, want one read-only bind", host, binds)
 	}
 }
+
+func TestRemoveProfileMountClearsOptOutAndNotifies(t *testing.T) {
+	ctx := context.Background()
+	a, _ := newTestApp(t, "box")
+	fake := newFakeSbx(t)
+	host := t.TempDir()
+	seedBareSandbox(t, a)
+	if _, err := a.CreateProfile(ctx, "Base", "", false, true); err != nil {
+		t.Fatalf("create profile: %v", err)
+	}
+	if _, err := a.AddProfileMount(ctx, "base", host, "/mnt/data", false); err != nil {
+		t.Fatalf("add mount: %v", err)
+	}
+	if err := a.DetachProfileMount(ctx, "box", host, "/mnt/data"); err != nil {
+		t.Fatalf("detach mount: %v", err)
+	}
+	// Re-mount directly to simulate mount still present; removing profile mount clears opt-out.
+	events, unsub := a.Hub.Subscribe()
+	defer unsub()
+
+	if err := a.RemoveProfileMount(ctx, "base", host, "/mnt/data"); err != nil {
+		t.Fatalf("remove profile mount: %v", err)
+	}
+	cfg, _ := a.Fleet.SandboxByName("box")
+	if cfg.App.OptOuts != nil && len(cfg.App.OptOuts.Mounts) != 0 {
+		t.Fatalf("opt-out not cleared: %+v", cfg.App.OptOuts.Mounts)
+	}
+	_ = fake
+	waitForTopic(t, events, TopicProfiles)
+}
+
+func TestDetachProfileMountKeepsDirectMount(t *testing.T) {
+	ctx := context.Background()
+	a, _ := newTestApp(t, "box")
+	fake := newFakeSbx(t)
+	host := t.TempDir()
+	seedBareSandbox(t, a)
+	if _, err := a.CreateProfile(ctx, "Base", "", false, true); err != nil {
+		t.Fatalf("create profile: %v", err)
+	}
+	if _, err := a.AddProfileMount(ctx, "base", host, "/mnt/shared", false); err != nil {
+		t.Fatalf("add profile mount: %v", err)
+	}
+	if err := a.AddMountAt(ctx, "box", host, "/mnt/shared", false); err != nil {
+		t.Fatalf("add direct mount: %v", err)
+	}
+
+	if err := a.DetachProfileMount(ctx, "box", host, "/mnt/shared"); err != nil {
+		t.Fatalf("detach profile mount: %v", err)
+	}
+	if !hasMount(fake.mounts(t, "box"), host, "/mnt/shared", false) {
+		t.Fatalf("direct mount was unmounted during profile detach: %+v", fake.mounts(t, "box"))
+	}
+}
+
+func TestProfileMountsForSandboxGroupsNormalizedTarget(t *testing.T) {
+	ctx := context.Background()
+	a, _ := newTestApp(t, "box")
+	newFakeSbx(t)
+	host := t.TempDir()
+	seedBareSandbox(t, a)
+	if _, err := a.CreateProfile(ctx, "P1", "", false, true); err != nil {
+		t.Fatalf("create p1: %v", err)
+	}
+	if _, err := a.CreateProfile(ctx, "P2", "", false, true); err != nil {
+		t.Fatalf("create p2: %v", err)
+	}
+	if _, err := a.AddProfileMount(ctx, "p1", host, "", false); err != nil {
+		t.Fatalf("add p1 mount: %v", err)
+	}
+	if _, err := a.AddProfileMount(ctx, "p2", host, host, true); err != nil {
+		t.Fatalf("add p2 mount: %v", err)
+	}
+	targets, err := a.profileMountsForSandbox(ctx, "box", nil)
+	if err != nil {
+		t.Fatalf("profileMountsForSandbox: %v", err)
+	}
+	if len(targets) != 1 || !targets[0].ReadOnly || len(targets[0].ProfileNames) != 2 {
+		t.Fatalf("expected merged mount target, got %+v", targets)
+	}
+}

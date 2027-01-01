@@ -88,7 +88,9 @@ func (a *App) CreateProfile(ctx context.Context, name, description string, isDef
 		return ProfileView{}, err
 	}
 	if isDefault {
-		a.clearOtherDefaults(created.Slug)
+		if err := a.clearOtherDefaults(created.Slug); err != nil {
+			return ProfileView{}, err
+		}
 	}
 	a.Notify(TopicProfiles)
 	return a.profileView(created), nil
@@ -105,6 +107,7 @@ func (a *App) UpdateProfile(ctx context.Context, slug, name, description string,
 		if label == "" {
 			return errors.New("profile name is required")
 		}
+		wasGlobal := p.App.Global
 		p.Spec.DisplayName = label
 		p.Spec.Description = strings.TrimSpace(description)
 		p.App.Default = isDefault
@@ -112,11 +115,37 @@ func (a *App) UpdateProfile(ctx context.Context, slug, name, description string,
 		if err := a.Fleet.SaveProfile(p); err != nil {
 			return err
 		}
+		var errs []error
 		if isDefault {
-			a.clearOtherDefaults(slug)
+			if err := a.clearOtherDefaults(slug); err != nil {
+				errs = append(errs, err)
+			}
+		}
+		if wasGlobal != isGlobal {
+			if isGlobal {
+				if err := a.convergeProfileRules(ctx, p); err != nil {
+					errs = append(errs, err)
+				}
+			} else {
+				sandboxes, err := a.Sbx.ListSandboxes(ctx)
+				if err != nil {
+					errs = append(errs, err)
+				} else {
+					exists := make(map[string]bool, len(sandboxes))
+					for _, s := range sandboxes {
+						exists[s.Name] = true
+					}
+					if err := a.pruneLedgerLocked(ctx, exists); err != nil {
+						errs = append(errs, err)
+					}
+				}
+				a.Notify(TopicPolicyRules)
+				a.Notify(TopicTraffic)
+			}
+			a.Notify(TopicSandboxes)
 		}
 		a.Notify(TopicProfiles)
-		return nil
+		return errors.Join(errs...)
 	})
 }
 
@@ -127,23 +156,41 @@ func (a *App) DeleteProfile(ctx context.Context, slug string) error {
 		if !ok {
 			return store.ErrNotFound
 		}
-		for _, s := range a.sandboxesReferencingProfile(slug) {
-			if err := a.unapplyProfileFromTarget(ctx, p, s.Name()); err != nil {
+		affected := a.sandboxesReferencingProfile(slug)
+		staleMounts := append([]fleet.MountRef(nil), p.App.Mounts...)
+		staleCaches := a.cachesBySlug(p.App.Caches)
+		rows, err := a.Store.ListAllAppliedRules(ctx)
+		if err != nil {
+			return err
+		}
+		for _, ar := range rows {
+			if ar.Profile != slug {
+				continue
+			}
+			if err := a.removeAppliedRule(ctx, ar); err != nil {
+				return fmt.Errorf("remove rule %q from %s: %w", ar.Pattern, ar.Sandbox, err)
+			}
+			if err := a.Store.DeleteAppliedRule(ctx, ar.ID); err != nil {
 				return err
 			}
+		}
+		for _, s := range affected {
 			s.App.Profiles = removeString(s.App.Profiles, slug)
-			if s.App.OptOuts != nil {
-				_ = a.Fleet.SaveSandbox(s)
+			if err := a.Fleet.SaveSandbox(s); err != nil {
+				return err
 			}
-			_, _ = a.syncProfileMounts(ctx, s.Name(), p.App.Mounts)
-			a.ReapplyCaches(ctx, s.Name())
-			_ = a.Fleet.SaveSandbox(s)
 		}
 		if err := a.Store.ClearAppliedForProfile(ctx, slug); err != nil {
 			return err
 		}
 		if err := a.Fleet.DeleteProfile(slug); err != nil {
 			return err
+		}
+		for _, s := range affected {
+			_, _ = a.syncProfileMounts(ctx, s.Name(), staleMounts)
+			a.ReapplyCaches(ctx, s.Name())
+			_, _ = a.unmountStaleCaches(ctx, s.Name(), staleCaches)
+			a.Notify(TopicSandbox(s.Name()))
 		}
 		a.Notify(TopicProfiles)
 		a.Notify(TopicSandboxes)
@@ -202,13 +249,16 @@ func (a *App) AddRulesToProfile(ctx context.Context, slug, decision string, patt
 
 // RemoveRuleFromProfile drops a pattern from a profile and from the daemon.
 func (a *App) RemoveRuleFromProfile(ctx context.Context, slug, decision, pattern string) error {
+	decision = strings.ToLower(strings.TrimSpace(decision))
+	if decision != "allow" && decision != "deny" {
+		return fmt.Errorf("unknown rule decision %q", decision)
+	}
+	pattern = strings.TrimSpace(pattern)
 	return a.withFleetLock(func() error {
 		p, ok := a.Fleet.Profile(slug)
 		if !ok {
 			return store.ErrNotFound
 		}
-		decision = strings.ToLower(strings.TrimSpace(decision))
-		pattern = strings.TrimSpace(pattern)
 		if network := ensureNetwork(&p.Spec); network != nil {
 			if decision == "deny" {
 				network.Deny = removeString(network.Deny, pattern)
@@ -245,15 +295,24 @@ func (a *App) ApplyProfile(ctx context.Context, name, slug string) error {
 		if err := a.Fleet.SaveSandbox(s); err != nil {
 			return err
 		}
+		var errs []error
 		if err := a.applyProfileToTarget(ctx, p, name); err != nil {
-			return err
+			errs = append(errs, err)
 		}
-		a.ReapplyCaches(ctx, name)
-		a.syncProfileMounts(ctx, name, nil)
+		if _, cacheErrs := a.ReapplyCaches(ctx, name); len(cacheErrs) > 0 {
+			for _, msg := range cacheErrs {
+				errs = append(errs, fmt.Errorf("cache: %s", msg))
+			}
+		}
+		if _, mountErrs := a.syncProfileMounts(ctx, name, nil); len(mountErrs) > 0 {
+			for _, msg := range mountErrs {
+				errs = append(errs, fmt.Errorf("mount: %s", msg))
+			}
+		}
 		a.Notify(TopicProfiles)
 		a.Notify(TopicSandboxes)
 		a.Notify(TopicSandbox(name))
-		return nil
+		return errors.Join(errs...)
 	})
 }
 
@@ -268,19 +327,34 @@ func (a *App) UnapplyProfile(ctx context.Context, name, slug string) error {
 		if !ok {
 			return fmt.Errorf("profile %q not found", slug)
 		}
+		staleCaches := a.cachesBySlug(p.App.Caches)
 		s.App.Profiles = removeString(s.App.Profiles, slug)
 		if err := a.Fleet.SaveSandbox(s); err != nil {
 			return err
 		}
+		var errs []error
 		if err := a.unapplyProfileFromTarget(ctx, p, name); err != nil {
-			return err
+			errs = append(errs, err)
 		}
-		a.ReapplyCaches(ctx, name)
-		a.syncProfileMounts(ctx, name, p.App.Mounts)
+		if _, cacheErrs := a.ReapplyCaches(ctx, name); len(cacheErrs) > 0 {
+			for _, msg := range cacheErrs {
+				errs = append(errs, fmt.Errorf("cache: %s", msg))
+			}
+		}
+		if _, staleErrs := a.unmountStaleCaches(ctx, name, staleCaches); len(staleErrs) > 0 {
+			for _, msg := range staleErrs {
+				errs = append(errs, fmt.Errorf("cache: %s", msg))
+			}
+		}
+		if _, mountErrs := a.syncProfileMounts(ctx, name, p.App.Mounts); len(mountErrs) > 0 {
+			for _, msg := range mountErrs {
+				errs = append(errs, fmt.Errorf("mount: %s", msg))
+			}
+		}
 		a.Notify(TopicProfiles)
 		a.Notify(TopicSandboxes)
 		a.Notify(TopicSandbox(name))
-		return nil
+		return errors.Join(errs...)
 	})
 }
 
@@ -299,6 +373,7 @@ func (a *App) reconcile(ctx context.Context, honourBackoff bool) error {
 	for _, s := range sandboxes {
 		exists[s.Name] = true
 	}
+	var errs []error
 	for _, s := range sandboxes {
 		if a.isStopping(s.Name) {
 			continue
@@ -317,7 +392,7 @@ func (a *App) reconcile(ctx context.Context, honourBackoff bool) error {
 				a.applyBackoff.succeed(s.Name)
 			}
 			if err != nil {
-				return err
+				errs = append(errs, fmt.Errorf("%s: %w", s.Name, err))
 			}
 			continue
 		}
@@ -333,43 +408,56 @@ func (a *App) reconcile(ctx context.Context, honourBackoff bool) error {
 		}
 		for _, p := range profiles {
 			if err := a.applyProfileRules(ctx, p, s.Name); err != nil {
-				return err
+				errs = append(errs, fmt.Errorf("%s/%s: %w", s.Name, p.Slug, err))
 			}
 		}
 	}
 	a.applyBackoff.retain(exists)
-	return a.pruneLedger(ctx, exists)
+	if err := a.pruneLedger(ctx, exists); err != nil {
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
 }
 
 // pruneLedger removes daemon rules and rows whose sandbox disappeared or no
 // longer references the profile.
 func (a *App) pruneLedger(ctx context.Context, exists map[string]bool) error {
 	return a.withFleetLock(func() error {
-		rows, err := a.Store.ListAllAppliedRules(ctx)
-		if err != nil {
+		return a.pruneLedgerLocked(ctx, exists)
+	})
+}
+
+func (a *App) pruneLedgerLocked(ctx context.Context, exists map[string]bool) error {
+	rows, err := a.Store.ListAllAppliedRules(ctx)
+	if err != nil {
+		return err
+	}
+	globals := map[string]bool{}
+	for _, p := range a.Fleet.Profiles() {
+		if p.App.Global {
+			globals[p.Slug] = true
+		}
+	}
+	desired := map[string]map[string]bool{}
+	for _, s := range a.Fleet.Sandboxes() {
+		set := map[string]bool{}
+		for _, p := range a.profilesForSandbox(s) {
+			set[p.Slug] = true
+		}
+		desired[s.Name()] = set
+	}
+	for _, row := range rows {
+		if exists[row.Sandbox] && (desired[row.Sandbox][row.Profile] || globals[row.Profile]) {
+			continue
+		}
+		if err := a.removeAppliedRule(ctx, row); err != nil {
 			return err
 		}
-		desired := map[string]map[string]bool{}
-		for _, s := range a.Fleet.Sandboxes() {
-			set := map[string]bool{}
-			for _, p := range a.profilesForSandbox(s) {
-				set[p.Slug] = true
-			}
-			desired[s.Name()] = set
+		if err := a.Store.DeleteAppliedRule(ctx, row.ID); err != nil {
+			return err
 		}
-		for _, row := range rows {
-			if exists[row.Sandbox] && desired[row.Sandbox][row.Profile] {
-				continue
-			}
-			if err := a.removeAppliedRule(ctx, row); err != nil {
-				return err
-			}
-			if err := a.Store.DeleteAppliedRule(ctx, row.ID); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
+	}
+	return nil
 }
 
 // applyProfileToTarget compiles a profile's allow/deny lists into
@@ -513,14 +601,18 @@ func (a *App) convergeProfileRules(ctx context.Context, p *fleet.Profile) error 
 	return errors.Join(errs...)
 }
 
-func (a *App) clearOtherDefaults(keepSlug string) {
+func (a *App) clearOtherDefaults(keepSlug string) error {
+	var errs []error
 	for _, p := range a.Fleet.Profiles() {
 		if p.Slug == keepSlug || !p.App.Default {
 			continue
 		}
 		p.App.Default = false
-		_ = a.Fleet.SaveProfile(p)
+		if err := a.Fleet.SaveProfile(p); err != nil {
+			errs = append(errs, err)
+		}
 	}
+	return errors.Join(errs...)
 }
 
 func ensureNetwork(spec *fleet.Spec) *fleet.SpecNetwork {

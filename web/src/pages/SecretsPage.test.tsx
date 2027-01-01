@@ -73,7 +73,33 @@ describe("secrets import scope", () => {
     fireEvent.click(screen.getByRole("button", { name: "Import + overwrite" }));
 
     expect(await screen.findByText(/Import failed to start/)).toBeDefined();
+    expect(screen.getByText(/error: daemon refused/)).toBeDefined();
     expect(screen.getByTestId("location").textContent).toContain("sandbox=box");
+    expect((screen.getByRole("button", { name: "Scan (dry-run)" }) as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByRole("button", { name: "Import new" }) as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByRole("button", { name: "Import + overwrite" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("disables all three import buttons while an import job is starting or running", async () => {
+    let resolveImport!: () => void;
+    vi.mocked(api.importSecrets).mockImplementationOnce(
+      (() =>
+        new Promise((resolve) => {
+          resolveImport = () => resolve({ job_id: "job-1" });
+        })) as unknown as typeof api.importSecrets,
+    );
+    renderPage("/secrets?add=import");
+
+    fireEvent.click(screen.getByRole("button", { name: "Scan (dry-run)" }));
+
+    expect((screen.getByRole("button", { name: "Scan (dry-run)" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Import new" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Import + overwrite" }) as HTMLButtonElement).disabled).toBe(true);
+
+    resolveImport();
+    await waitFor(() => expect(api.importSecrets).toHaveBeenCalledTimes(1));
+    // Still running until done event arrives.
+    expect((screen.getByRole("button", { name: "Import new" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
   it("warns that removing a host-only registry credential also removes the all-sandboxes one", async () => {

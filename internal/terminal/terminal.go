@@ -242,7 +242,8 @@ func Launch(id, dir, command string) error {
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("launch %s: %w", sp.name, err)
 	}
-	return cmd.Process.Release()
+	go func() { _ = cmd.Wait() }()
+	return nil
 }
 
 func specFor(id string) (spec, bool) {
@@ -281,6 +282,13 @@ func resolve(sp spec) (string, bool) {
 
 // buildArgs assembles the argv that opens dir and runs command in sp.
 func buildArgs(sp spec, bin, dir, command string) []string {
+	if strings.HasPrefix(dir, "-") {
+		if abs, err := filepath.Abs(dir); err == nil {
+			dir = abs
+		} else {
+			dir = "./" + dir
+		}
+	}
 	snippet := shellCommand(dir, command)
 	if sp.script != "" {
 		return []string{bin, "-e", fmt.Sprintf(sp.script, escapeScript(snippet))}
@@ -308,7 +316,7 @@ func buildArgs(sp spec, bin, dir, command string) []string {
 func shellCommand(dir, command string) string {
 	var parts []string
 	if dir != "" {
-		parts = append(parts, "cd "+quote(dir))
+		parts = append(parts, "cd -- "+quote(dir))
 	}
 	if command = strings.TrimSpace(command); command != "" {
 		parts = append(parts, command)
@@ -322,7 +330,7 @@ func shellCommand(dir, command string) string {
 // shellLine is the same command as one string, for terminals that take a
 // single command argument instead of an argv tail.
 func shellLine(snippet string) string {
-	return shellPath() + " -l -c " + quote(snippet)
+	return quote(shellPath()) + " -l -c " + quote(snippet)
 }
 
 // shellPath is the login shell used inside the terminal.
@@ -337,7 +345,7 @@ func shellPath() string {
 
 // quote wraps s in single quotes unless it is already shell-safe.
 func quote(s string) string {
-	if s != "" && !strings.ContainsAny(s, " \t\n'\"\\$`;&|()<>*?![]{}~#") {
+	if s != "" && !strings.ContainsAny(s, " \t\n\r'\"\\$`;&|()<>*?![]{}~#^") {
 		return s
 	}
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
@@ -347,7 +355,9 @@ func quote(s string) string {
 func escapeScript(s string) string {
 	s = strings.ReplaceAll(s, `\`, `\\`)
 	s = strings.ReplaceAll(s, `"`, `\"`)
-	return strings.ReplaceAll(s, "\n", " ")
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s = strings.ReplaceAll(s, "\r", `" & return & "`)
+	return strings.ReplaceAll(s, "\n", `" & linefeed & "`)
 }
 
 // expand resolves ~/... to the user's home and reports whether p is absolute;

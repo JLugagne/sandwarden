@@ -172,7 +172,6 @@ export interface SandboxDetail {
   caches: SandboxCache[] | null;
   profile_mounts: SandboxProfileMount[] | null;
   direct_mounts?: SandboxDirectMount[] | null;
-  skills_mode?: string;
   additional_workspaces?: WorkspaceMount[] | null;
 }
 
@@ -231,7 +230,6 @@ export interface CreateSandboxRequest {
   static_mcp?: string[];
   profiles?: string[];
   caches?: string[];
-  skills?: SkillRef[];
   run_args?: string;
   mounts?: MountInput[];
   publish?: string[];

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -18,7 +19,7 @@ func doctorCmd(opts *Options) *cobra.Command {
 	return &cobra.Command{
 		Use:   "doctor",
 		Short: "Check sandbox specs for secrets and sbx compatibility",
-		Long: "doctor checks every sandbox spec.yaml environment block against the same\n" +
+		Long: "doctor checks every sandbox sbxenv.yaml/spec.yaml environment block against the same\n" +
 			"heuristic the create path enforces. Findings report the variable name, file\n" +
 			"and line only: values are never printed. It also prints the installed sbx\n" +
 			"version and lists the sandboxes whose create block needs a newer sbx. It\n" +
@@ -71,9 +72,11 @@ func doctorCmd(opts *Options) *cobra.Command {
 			}
 
 			findings := 0
+			var readErrs []error
 			for _, s := range sandboxes {
 				lines, err := secretEnvFindings(s)
 				if err != nil {
+					readErrs = append(readErrs, fmt.Errorf("doctor: %s: %w", s.Slug, err))
 					fmt.Fprintf(cmd.ErrOrStderr(), "doctor: %s: %v\n", s.Slug, err)
 					continue
 				}
@@ -84,25 +87,37 @@ func doctorCmd(opts *Options) *cobra.Command {
 			}
 			if findings == 0 {
 				fmt.Fprintf(out, "doctor: %d sandbox spec(s) scanned, no likely secrets found\n", len(sandboxes))
-				return restartErr
+				return errors.Join(append([]error{restartErr}, readErrs...)...)
 			}
 			fmt.Fprintf(out, "doctor: %d environment value(s) look like secrets; rotate them, store them with `sbx secret set` (or from the Secrets page), then keep only the bare KEY form in spec.yaml\n", findings)
-			return fmt.Errorf("doctor: %d environment value(s) look like secrets", findings)
+			return errors.Join(append([]error{restartErr, fmt.Errorf("doctor: %d environment value(s) look like secrets", findings)}, readErrs...)...)
 		},
 	}
 }
 
 // secretEnvFindings lists the secret-looking environment entries of one
-// sandbox spec. Only the variable name, file and line are reported.
+// sandbox. It scans sbxenv.yaml (the primary spec) and spec.yaml when present,
+// reporting the variable name, file and line only.
 func secretEnvFindings(s *fleet.Sandbox) ([]string, error) {
 	env := s.Spec.Env()
-	if len(env) == 0 {
-		return nil, nil
+	type source struct {
+		name string
+		data []byte
 	}
-	path := filepath.Join(s.Dir, "spec.yaml")
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
+	var sources []source
+	for _, name := range []string{"sbxenv.yaml", "spec.yaml"} {
+		path := filepath.Join(s.Dir, name)
+		data, err := os.ReadFile(path)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return nil, err
+		}
+		sources = append(sources, source{name: name, data: data})
+	}
+	if len(sources) == 0 || len(env) == 0 {
+		return nil, nil
 	}
 	keys := make([]string, 0, len(env))
 	for key := range env {
@@ -115,9 +130,12 @@ func secretEnvFindings(s *fleet.Sandbox) ([]string, error) {
 		if reason == "" {
 			continue
 		}
-		where := filepath.Base(path)
-		if line := keyLine(string(data), key); line > 0 {
-			where = fmt.Sprintf("%s:%d", where, line)
+		where := sources[0].name
+		for _, src := range sources {
+			if line := keyLine(string(src.data), key); line > 0 {
+				where = fmt.Sprintf("%s:%d", src.name, line)
+				break
+			}
 		}
 		out = append(out, fmt.Sprintf("sandbox %s: %s: %s looks like a secret (%s)", s.Name(), where, key, reason))
 	}

@@ -3,6 +3,7 @@ package sbx
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"os"
@@ -76,6 +77,9 @@ func (c *Client) Mounts(ctx context.Context, sandbox string) ([]MountInfo, error
 // target uses the same-path convention. Since sbx v0.54+, mounts persist
 // across stop/start.
 func (c *Client) MountFolderAt(ctx context.Context, sandbox, hostPath, target string, readOnly bool) error {
+	if err := validateMountPaths(hostPath, target); err != nil {
+		return err
+	}
 	defer forgetInspect(ctx, sandbox)
 	spec := hostPath
 	if target != "" {
@@ -96,6 +100,9 @@ func (c *Client) MountFolderAt(ctx context.Context, sandbox, hostPath, target st
 // Since sbx v0.54+, this works on both running and stopped sandboxes and
 // removes the saved mount directly.
 func (c *Client) UnmountFolderAt(ctx context.Context, sandbox, hostPath, target string) error {
+	if err := validateMountPaths(hostPath, target); err != nil {
+		return err
+	}
 	defer forgetInspect(ctx, sandbox)
 	spec := hostPath
 	if target != "" {
@@ -105,10 +112,20 @@ func (c *Client) UnmountFolderAt(ctx context.Context, sandbox, hostPath, target 
 	return err
 }
 
+func validateMountPaths(hostPath, target string) error {
+	if strings.Contains(hostPath, ":") {
+		return fmt.Errorf("mount host path %q must not contain ':'", hostPath)
+	}
+	if strings.Contains(target, ":") {
+		return fmt.Errorf("mount target path %q must not contain ':'", target)
+	}
+	return nil
+}
+
 // MkdirAll creates a directory tree inside a running sandbox. It prepares
 // bind-mount targets that may not exist yet and tolerates existing paths.
 func (c *Client) MkdirAll(ctx context.Context, sandbox, path string) error {
-	_, err := c.runCLI(ctx, nil, nil, "exec", sandbox, "mkdir", "-p", path)
+	_, err := c.runCLI(ctx, nil, nil, "exec", sandbox, "mkdir", "-p", "--", path)
 	return err
 }
 
@@ -118,7 +135,7 @@ func (c *Client) InspectDetail(ctx context.Context, sandbox string) (InspectDeta
 	if detail, ok := cachedInspect(ctx, sandbox); ok {
 		return detail, nil
 	}
-	raw, err := c.runCLI(ctx, nil, nil, "inspect", sandbox, "--json")
+	raw, _, err := c.runCLIStreams(ctx, nil, nil, "inspect", sandbox, "--json")
 	if err != nil {
 		return InspectDetail{}, err
 	}

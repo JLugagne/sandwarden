@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/api/client";
@@ -218,8 +218,10 @@ export function SettingsPage() {
     retry: 0,
   });
   const queryClient = useQueryClient();
+  const notificationsSeqRef = useRef(0);
 
   async function toggleNotifications(value: boolean) {
+    const seq = ++notificationsSeqRef.current;
     setNotificationsOn(value);
     if (value) {
       try {
@@ -229,7 +231,10 @@ export function SettingsPage() {
         toast.push({ tone: "warning", title: "Notifications unavailable", body: errorMessage(error) });
       }
     }
-    persistConfig(setNotificationsEnabled(value), () => setNotificationsOn(!value));
+    if (seq !== notificationsSeqRef.current) return;
+    persistConfig(setNotificationsEnabled(value), () => {
+      if (seq === notificationsSeqRef.current) setNotificationsOn(!value);
+    });
   }
 
   const testNotification = useApiMutation({

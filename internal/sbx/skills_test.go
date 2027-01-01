@@ -50,10 +50,10 @@ func TestSkillsMutations(t *testing.T) {
 	}
 
 	want := []string{
-		"skills add anthropics/skills --force --skill pdf --skill deploy",
+		"skills add --force --skill pdf --skill deploy -- anthropics/skills",
 		"skills import --dry-run",
-		"skills update pdf",
-		"skills rm deploy",
+		"skills update -- pdf",
+		"skills rm -- deploy",
 	}
 	got := stubCalls(t, logPath)
 	if len(got) != len(want) {

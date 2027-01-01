@@ -74,12 +74,12 @@ func TestNativeSkillsWrapper(t *testing.T) {
 	calls := skillCalls(t, logPath)
 	want := []string{
 		"skills ls --json",
-		"skills add acme/skills --force --skill pdf",
+		"skills add --force --skill pdf -- acme/skills",
 		"skills ls --json",
 		"skills import --dry-run",
-		"skills update pdf",
+		"skills update -- pdf",
 		"skills ls --json",
-		"skills rm pdf",
+		"skills rm -- pdf",
 		"skills ls --json",
 	}
 	if !slices.Equal(calls, want) {

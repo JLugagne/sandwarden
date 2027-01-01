@@ -5,6 +5,7 @@ import { api } from "@/api/client";
 import { useApiMutation } from "@/hooks/useApiMutation";
 import { queryKeys } from "@/store/realtime";
 import { cn } from "@/lib/cn";
+import { subscribeConfig } from "@/lib/config";
 import { defaultTerminal, enabledTerminals, fetchTerminalPrefs, loadTerminalPrefs, type TerminalPrefs } from "@/lib/terminals";
 import { IconChevronDown, IconTerminal } from "./Icons";
 
@@ -35,11 +36,15 @@ export function OpenInTerminalButton({
 
   useEffect(() => {
     let active = true;
+    const unsubscribe = subscribeConfig((config) => {
+      setPrefs(config.terminals);
+    });
     void fetchTerminalPrefs().then((loaded) => {
       if (active) setPrefs(loaded);
     });
     return () => {
       active = false;
+      unsubscribe();
     };
   }, []);
   const available = useMemo(() => enabledTerminals(terminals.data ?? [], prefs), [terminals.data, prefs]);

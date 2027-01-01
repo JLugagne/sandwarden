@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/spf13/cobra"
 )
@@ -25,6 +26,9 @@ func restartCmd(opts *Options) *cobra.Command {
 				}
 				fmt.Fprintf(cmd.OutOrStdout(), "%s: restarted\n", name)
 				report.Print(cmd.OutOrStdout())
+				if len(report.Errors) > 0 {
+					return fmt.Errorf("%s: apply reported %d error(s): %s", name, len(report.Errors), strings.Join(report.Errors, "; "))
+				}
 			}
 			return nil
 		},

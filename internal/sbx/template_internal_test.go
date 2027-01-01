@@ -40,7 +40,7 @@ func TestSaveTemplateArgs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read log: %v", err)
 	}
-	if got, want := string(raw), "template save box myimage:v1\n"; got != want {
+	if got, want := string(raw), "template save -- box myimage:v1\n"; got != want {
 		t.Fatalf("argv = %q, want %q", got, want)
 	}
 }

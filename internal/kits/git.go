@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
@@ -37,6 +38,42 @@ const (
 	AuthSSH Auth = "ssh"
 )
 
+type checkoutMutex struct {
+	mu   sync.Mutex
+	refs int
+}
+
+var checkoutLocks = struct {
+	sync.Mutex
+	m map[string]*checkoutMutex
+}{m: map[string]*checkoutMutex{}}
+
+func lockCheckoutDir(dir string) func() {
+	key := dir
+	if abs, err := filepath.Abs(dir); err == nil {
+		key = abs
+	}
+	checkoutLocks.Lock()
+	entry, ok := checkoutLocks.m[key]
+	if !ok {
+		entry = &checkoutMutex{}
+		checkoutLocks.m[key] = entry
+	}
+	entry.refs++
+	checkoutLocks.Unlock()
+
+	entry.mu.Lock()
+	return func() {
+		entry.mu.Unlock()
+		checkoutLocks.Lock()
+		entry.refs--
+		if entry.refs == 0 {
+			delete(checkoutLocks.m, key)
+		}
+		checkoutLocks.Unlock()
+	}
+}
+
 // Checkout replaces dir with a fresh clone of url, optionally checked out at a
 // branch or tag ref. The clone lands in a sibling temporary directory first, so
 // a failed fetch never destroys the previous checkout.
@@ -49,18 +86,23 @@ func Checkout(ctx context.Context, dir, url, ref string, auth Auth) error {
 	if dir == "" {
 		return errors.New("checkout directory is required")
 	}
+	dir = filepath.Clean(dir)
 	if auth == AuthPublic && isSSHURL(url) {
 		auth = AuthSSH
 	}
 	if err := ValidateAuthURL(url, auth); err != nil {
 		return err
 	}
+	unlock := lockCheckoutDir(dir)
+	defer unlock()
+
 	options := &git.CloneOptions{URL: url}
 	if auth == AuthSSH {
-		method, err := sshAuth(url)
+		method, closeAuth, err := sshAuth(url)
 		if err != nil {
 			return err
 		}
+		defer closeAuth()
 		options.Auth = method
 	}
 	parent := filepath.Dir(dir)
@@ -84,18 +126,23 @@ func Checkout(ctx context.Context, dir, url, ref string, auth Auth) error {
 			return err
 		}
 	}
-	previous := dir + ".previous"
-	_ = os.RemoveAll(previous)
+	previousDir, err := os.MkdirTemp(parent, ".previous-*")
+	if err != nil {
+		return err
+	}
+	previous := filepath.Join(previousDir, "prev")
+	defer os.RemoveAll(previousDir)
 	if _, err := os.Stat(dir); err == nil {
 		if err := os.Rename(dir, previous); err != nil {
 			return err
 		}
 	}
 	if err := os.Rename(tmp, dir); err != nil {
-		_ = os.Rename(previous, dir)
+		if _, statErr := os.Stat(previous); statErr == nil {
+			_ = os.Rename(previous, dir)
+		}
 		return err
 	}
-	_ = os.RemoveAll(previous)
 	return nil
 }
 
@@ -109,7 +156,8 @@ func ValidateAuthURL(url string, auth Auth) error {
 	case AuthPublic:
 		return nil
 	case AuthSSH:
-		if strings.HasPrefix(url, "http://") || strings.HasPrefix(url, "https://") {
+		lower := strings.ToLower(strings.TrimSpace(url))
+		if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
 			return fmt.Errorf("ssh authentication requires an ssh:// or git@host:path url, not %s", url)
 		}
 		return nil
@@ -122,9 +170,9 @@ func ValidateAuthURL(url string, auth Auth) error {
 // SSH_AUTH_SOCK first and falling back to the socket paths a desktop session
 // commonly starts one at: a process launched from a desktop entry (rather than
 // a login shell) often does not inherit SSH_AUTH_SOCK even though an agent is
-// running. The returned signers keep the agent connection alive for as long as
-// they are used.
-func agentSigners() ([]gossh.Signer, error) {
+// running. The caller must invoke the returned closer once the signers are no
+// longer needed.
+func agentSigners() ([]gossh.Signer, func(), error) {
 	var candidates []string
 	if sock := os.Getenv("SSH_AUTH_SOCK"); sock != "" {
 		candidates = append(candidates, sock)
@@ -148,20 +196,21 @@ func agentSigners() ([]gossh.Signer, error) {
 			lastErr = err
 			continue
 		}
-		return signers, nil
+		return signers, func() { _ = conn.Close() }, nil
 	}
 	if lastErr != nil {
-		return nil, errors.Join(errors.New("connect to ssh agent"), lastErr)
+		return nil, func() {}, errors.Join(errors.New("connect to ssh agent"), lastErr)
 	}
-	return nil, errors.New("no ssh agent socket found")
+	return nil, func() {}, errors.New("no ssh agent socket found")
 }
 
 // isSSHURL reports whether url uses SSH transport (ssh://, git@, or scp-style user@host:path).
 func isSSHURL(url string) bool {
-	if strings.HasPrefix(url, "ssh://") || strings.HasPrefix(url, "git@") {
+	lower := strings.ToLower(strings.TrimSpace(url))
+	if strings.HasPrefix(lower, "ssh://") || strings.HasPrefix(lower, "git@") {
 		return true
 	}
-	if strings.Contains(url, "://") {
+	if strings.Contains(lower, "://") {
 		return false
 	}
 	if at := strings.Index(url, "@"); at > 0 {
@@ -170,6 +219,15 @@ func isSSHURL(url string) bool {
 		}
 	}
 	return false
+}
+
+func resolveTagCommit(repo *git.Repository, h plumbing.Hash) plumbing.Hash {
+	if obj, err := repo.TagObject(h); err == nil {
+		if commit, err := obj.Commit(); err == nil {
+			return commit.Hash
+		}
+	}
+	return h
 }
 
 // checkoutRef switches a fresh clone to a branch, tag, revision, or commit SHA.
@@ -186,10 +244,10 @@ func checkoutRef(repo *git.Repository, ref string) error {
 		return worktree.Checkout(&git.CheckoutOptions{Branch: branch, Hash: remote.Hash(), Create: true, Force: true})
 	}
 	if tag, err := repo.Tag(ref); err == nil {
-		return worktree.Checkout(&git.CheckoutOptions{Hash: tag.Hash(), Force: true})
+		return worktree.Checkout(&git.CheckoutOptions{Hash: resolveTagCommit(repo, tag.Hash()), Force: true})
 	}
 	if tagRef, err := repo.Reference(plumbing.ReferenceName("refs/tags/"+ref), true); err == nil {
-		return worktree.Checkout(&git.CheckoutOptions{Hash: tagRef.Hash(), Force: true})
+		return worktree.Checkout(&git.CheckoutOptions{Hash: resolveTagCommit(repo, tagRef.Hash()), Force: true})
 	}
 	cleanRef := strings.TrimPrefix(ref, "refs/heads/")
 	cleanRef = strings.TrimPrefix(cleanRef, "refs/tags/")
@@ -203,10 +261,10 @@ func checkoutRef(repo *git.Repository, ref string) error {
 			return worktree.Checkout(&git.CheckoutOptions{Branch: cleanBranch, Hash: remote.Hash(), Create: true, Force: true})
 		}
 		if tag, err := repo.Tag(cleanRef); err == nil {
-			return worktree.Checkout(&git.CheckoutOptions{Hash: tag.Hash(), Force: true})
+			return worktree.Checkout(&git.CheckoutOptions{Hash: resolveTagCommit(repo, tag.Hash()), Force: true})
 		}
 		if tagRef, err := repo.Reference(plumbing.ReferenceName("refs/tags/"+cleanRef), true); err == nil {
-			return worktree.Checkout(&git.CheckoutOptions{Hash: tagRef.Hash(), Force: true})
+			return worktree.Checkout(&git.CheckoutOptions{Hash: resolveTagCommit(repo, tagRef.Hash()), Force: true})
 		}
 	}
 	if hash, err := repo.ResolveRevision(plumbing.Revision(ref)); err == nil {
@@ -234,7 +292,7 @@ func checkoutRef(repo *git.Repository, ref string) error {
 // right next to it). "IdentitiesOnly yes" drops the agent keys, as in OpenSSH.
 // The login name comes from url, else ~/.ssh/config, else "git". Host keys are
 // verified against ~/.ssh/known_hosts by go-git.
-func sshAuth(url string) (transport.AuthMethod, error) {
+func sshAuth(url string) (transport.AuthMethod, func(), error) {
 	host, user := sshEndpoint(url)
 	config := sshConfig()
 	if user == "" {
@@ -243,14 +301,14 @@ func sshAuth(url string) (transport.AuthMethod, error) {
 	if user == "" {
 		user = defaultSSHUser
 	}
-	signers, err := sshSigners(host, config)
+	signers, closeFn, err := sshSigners(host, config)
 	if err != nil {
-		return nil, err
+		return nil, func() {}, err
 	}
 	return &ssh.PublicKeysCallback{
 		User:     user,
 		Callback: func() ([]gossh.Signer, error) { return signers, nil },
-	}, nil
+	}, closeFn, nil
 }
 
 // sshConfig reads ~/.ssh/config relative to the current HOME. The package
@@ -279,7 +337,7 @@ func sshEndpoint(url string) (host, user string) {
 // sshSigners collects every key worth offering for host, deduplicated by
 // fingerprint so a key present both on disk and in the agent does not burn two
 // of the server's authentication attempts.
-func sshSigners(host string, config *ssh_config.UserSettings) ([]gossh.Signer, error) {
+func sshSigners(host string, config *ssh_config.UserSettings) ([]gossh.Signer, func(), error) {
 	var signers []gossh.Signer
 	seen := make(map[string]bool)
 	add := func(candidates ...gossh.Signer) {
@@ -293,6 +351,7 @@ func sshSigners(host string, config *ssh_config.UserSettings) ([]gossh.Signer, e
 		}
 	}
 	var failures []error
+	closeFn := func() {}
 	for _, path := range sshIdentityFiles(host, config) {
 		key, err := ssh.NewPublicKeysFromFile(defaultSSHUser, path, "")
 		if err != nil {
@@ -302,16 +361,19 @@ func sshSigners(host string, config *ssh_config.UserSettings) ([]gossh.Signer, e
 		add(key.Signer)
 	}
 	if !strings.EqualFold(strings.TrimSpace(config.Get(host, "IdentitiesOnly")), "yes") {
-		fromAgent, err := agentSigners()
+		fromAgent, agentClose, err := agentSigners()
 		if err != nil {
 			failures = append(failures, err)
+		} else {
+			closeFn = agentClose
 		}
 		add(fromAgent...)
 	}
 	if len(signers) == 0 {
-		return nil, errors.Join(append([]error{sshNoKeyError(host)}, failures...)...)
+		closeFn()
+		return nil, func() {}, errors.Join(append([]error{sshNoKeyError(host)}, failures...)...)
 	}
-	return signers, nil
+	return signers, closeFn, nil
 }
 
 // sshIdentityFiles lists the existing private keys to offer for host: those
@@ -349,17 +411,18 @@ func expandSSHPath(entry string) string {
 	if entry == "" {
 		return ""
 	}
+	if filepath.IsAbs(entry) {
+		return filepath.Clean(entry)
+	}
 	home, err := os.UserHomeDir()
-	if err != nil {
-		home = ""
+	if err != nil || home == "" {
+		return ""
 	}
 	switch {
 	case entry == "~":
 		return home
 	case strings.HasPrefix(entry, "~/"):
 		return filepath.Join(home, entry[2:])
-	case filepath.IsAbs(entry):
-		return filepath.Clean(entry)
 	default:
 		return filepath.Join(home, ".ssh", entry)
 	}

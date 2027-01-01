@@ -17,7 +17,7 @@ func TestSettingsGetTrimsCLIOutput(t *testing.T) {
 		t.Fatalf("unexpected value %q", value)
 	}
 	calls := stubCalls(t, logPath)
-	if len(calls) != 1 || calls[0] != "settings get kit.allowedSources" {
+	if len(calls) != 1 || calls[0] != "settings get -- kit.allowedSources" {
 		t.Fatalf("unexpected calls %v", calls)
 	}
 }
@@ -31,7 +31,7 @@ func TestSettingsSetPassesJSONAsSingleArg(t *testing.T) {
 		t.Fatalf("set: %v", err)
 	}
 	calls := stubCalls(t, logPath)
-	want := "settings set kit.allowedSources " + value
+	want := "settings set -- kit.allowedSources " + value
 	if len(calls) != 1 || calls[0] != want {
 		t.Fatalf("want %q, got %v", want, calls)
 	}

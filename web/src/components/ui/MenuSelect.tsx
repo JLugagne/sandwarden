@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useId, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { cn } from "@/lib/cn";
 import { Badge, type BadgeTone } from "./Badge";
@@ -98,30 +98,37 @@ export function MenuSelect({
   const rowCount = groupRows ? groupRows.length : optionRows.length;
   const singleGroup = groups.length === 1 ? groups[0].value : null;
 
+  const close = useCallback(() => {
+    setOpen(false);
+    setQuery("");
+    setActiveGroup(null);
+    setActiveIndex(-1);
+  }, []);
+
+  function openMenu() {
+    setQuery("");
+    setActiveIndex(-1);
+    setActiveGroup(singleGroup);
+    setOpen(true);
+  }
+
   useEffect(() => {
     if (!open) return;
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null;
       if (!target) return;
       if (anchorRef.current?.contains(target) || popoverRef.current?.contains(target)) return;
-      setOpen(false);
+      close();
     };
     document.addEventListener("pointerdown", onPointerDown);
     return () => document.removeEventListener("pointerdown", onPointerDown);
-  }, [open]);
+  }, [open, close]);
 
   useEffect(() => {
     if (activeIndex < 0) return;
     const element = listRef.current?.querySelector<HTMLElement>(`[data-row-index="${activeIndex}"]`);
     element?.scrollIntoView?.({ block: "nearest" });
   }, [activeIndex]);
-
-  function close() {
-    setOpen(false);
-    setQuery("");
-    setActiveGroup(null);
-    setActiveIndex(-1);
-  }
 
   function enterGroup(group: string) {
     setActiveGroup(group);
@@ -300,15 +307,12 @@ export function MenuSelect({
             close();
             return;
           }
-          setQuery("");
-          setActiveIndex(-1);
-          setActiveGroup(singleGroup);
-          setOpen(true);
+          openMenu();
         }}
         onKeyDown={(event) => {
           if (!open && (event.key === "ArrowDown" || event.key === "Enter" || event.key === " ")) {
             event.preventDefault();
-            setOpen(true);
+            openMenu();
           }
         }}
         className={cn(

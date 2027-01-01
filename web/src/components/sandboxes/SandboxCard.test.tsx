@@ -190,4 +190,14 @@ describe("sandbox card staleness", () => {
     await screen.findByText("CPU");
     expect(screen.queryByText("changed on disk")).toBeNull();
   });
+
+  it("ignores Enter/Space keydown bubbling from child controls inside the card", async () => {
+    renderCard(sandbox());
+
+    const deleteButton = screen.getByTitle("Delete");
+    fireEvent.keyDown(deleteButton, { key: "Enter", bubbles: true });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    // Should not have navigated away (card still present).
+    expect(screen.getByRole("link", { name: "Open box settings" })).toBeDefined();
+  });
 });

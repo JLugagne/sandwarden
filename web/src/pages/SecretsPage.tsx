@@ -510,22 +510,28 @@ function useSandboxNames(): string[] {
 
 function ImportForm({ scope, onScopeChange }: { scope: ScopeValue; onScopeChange: (value: ScopeValue) => void }) {
   const [jobId, setJobId] = useState<string | null>(null);
+  const [starting, setStarting] = useState(false);
   const job = useJob(jobId);
   const logRef = useStickToBottom<HTMLPreElement>(job.output);
   const toast = useToasts();
+  const busy = starting || (jobId !== null && job.status === "running");
 
   async function start(dryRun: boolean, force: boolean) {
+    if (busy) return;
     const id = newJobId();
     jobHub.reset(id);
     setJobId(id);
-    await api
-      .importSecrets({ dry_run: dryRun, force, job_id: id })
-      .then(() => {
-        if (!dryRun && scope !== "all" && scope !== "global") onScopeChange("global");
-      })
-      .catch((error) => {
-        toast.push({ tone: "danger", title: "Import failed to start", body: errorMessage(error) });
-      });
+    setStarting(true);
+    try {
+      await api.importSecrets({ dry_run: dryRun, force, job_id: id });
+      if (!dryRun && scope !== "all" && scope !== "global") onScopeChange("global");
+    } catch (error) {
+      const message = errorMessage(error);
+      jobHub.dispatch(id, { kind: "done", error: message });
+      toast.push({ tone: "danger", title: "Import failed to start", body: message });
+    } finally {
+      setStarting(false);
+    }
   }
 
   return (
@@ -534,11 +540,15 @@ function ImportForm({ scope, onScopeChange }: { scope: ScopeValue; onScopeChange
       description="Detects credential env vars on the host (OPENAI_API_KEY, GH_TOKEN, …) and imports them into the global scope."
     >
       <div className="flex flex-wrap items-center gap-2">
-        <Button onClick={() => void start(true, false)}>Scan (dry-run)</Button>
-        <Button variant="primary" onClick={() => void start(false, false)}>
+        <Button disabled={busy} onClick={() => void start(true, false)}>
+          Scan (dry-run)
+        </Button>
+        <Button variant="primary" disabled={busy} onClick={() => void start(false, false)}>
           Import new
         </Button>
-        <Button onClick={() => void start(false, true)}>Import + overwrite</Button>
+        <Button disabled={busy} onClick={() => void start(false, true)}>
+          Import + overwrite
+        </Button>
       </div>
       {jobId ? (
         <div className="mt-3 flex flex-col gap-1.5">

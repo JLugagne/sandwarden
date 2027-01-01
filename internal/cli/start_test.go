@@ -44,9 +44,9 @@ func TestStartConvergesSandbox(t *testing.T) {
 		t.Errorf("unexpected policy actions: %+v", actions)
 	}
 	for _, want := range []string{
-		"exec box mkdir -p /src",
+		"exec box mkdir -p -- /src",
 		"mount box " + mountHost + ":/src:ro",
-		"exec box mkdir -p /home/agent/go/pkg/mod",
+		"exec box mkdir -p -- /home/agent/go/pkg/mod",
 		"mount box " + cacheHost + ":/home/agent/go/pkg/mod",
 	} {
 		env.requireSbxCall(t, want)

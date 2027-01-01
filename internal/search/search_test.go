@@ -240,3 +240,50 @@ func TestBuildMergesConfigDocuments(t *testing.T) {
 		t.Fatalf("config document was not indexed: %+v", results)
 	}
 }
+
+func TestCollectGuardsRootAndSetsKitAgent(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { st.Close() })
+
+	base := t.TempDir()
+	checkout := filepath.Join(base, "checkout")
+	secretDir := filepath.Join(base, "secret")
+	if err := os.MkdirAll(checkout, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(secretDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(secretDir, "spec.yaml"), []byte("TOP_SECRET_VALUE"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ReplaceKitItems(ctx, "contrib", []store.KitItem{
+		{Store: "contrib", Kind: "mixin", Name: "escaped", RelPath: "../secret", RequiresAgent: "claude"},
+		{Store: "noroot", Kind: "mixin", Name: "missing-root", RelPath: secretDir, RequiresAgent: "codex"},
+	}); err != nil {
+		t.Fatalf("replace kit items: %v", err)
+	}
+
+	docs, err := Collect(ctx, st, map[string]string{"kit:contrib": checkout})
+	if err != nil {
+		t.Fatalf("collect: %v", err)
+	}
+	if len(docs) != 2 {
+		t.Fatalf("want 2 docs, got %d", len(docs))
+	}
+	for _, doc := range docs {
+		if strings.Contains(doc.Body, "TOP_SECRET_VALUE") {
+			t.Fatalf("Collect leaked file outside root for %s: %q", doc.Name, doc.Body)
+		}
+		if doc.Name == "escaped" && doc.Agent != "claude" {
+			t.Fatalf("expected Agent=claude on kit doc, got %q", doc.Agent)
+		}
+		if doc.Name == "missing-root" && doc.Agent != "codex" {
+			t.Fatalf("expected Agent=codex on kit doc, got %q", doc.Agent)
+		}
+	}
+}

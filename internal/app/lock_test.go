@@ -249,6 +249,15 @@ func TestLockedEntryPointsDoNotNest(t *testing.T) {
 	if err := a.SetConfig(ctx, fleet.AppConfig{Notifications: true}); err != nil {
 		t.Fatalf("SetConfig nested on its own lock: %v", err)
 	}
+	if err := a.SetSandboxRunArgs(ctx, "box", "--model sonnet"); err != nil {
+		t.Fatalf("SetSandboxRunArgs nested on its own lock: %v", err)
+	}
+	if err := a.AddMountAt(ctx, "box", "/host/direct", "/direct", true); err != nil {
+		t.Fatalf("AddMountAt nested on its own lock: %v", err)
+	}
+	if err := a.RemoveMountAt(ctx, "box", "/host/direct", "/direct"); err != nil {
+		t.Fatalf("RemoveMountAt nested on its own lock: %v", err)
+	}
 }
 
 // TestNestedAcquisitionReportsContention documents that the lock is not

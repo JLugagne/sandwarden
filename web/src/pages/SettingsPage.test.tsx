@@ -327,4 +327,34 @@ describe("notifications", () => {
     await waitFor(() => expect(api.requestNotificationAuthorization).toHaveBeenCalled(), { timeout: 2000 });
     expect(await screen.findByText(/Unavailable: notifications require a valid bundle identifier/, {}, { timeout: 2000 })).toBeDefined();
   });
+
+  it("does not overwrite a pending toggle OFF when authorization resolves for an earlier toggle ON", async () => {
+    vi.mocked(api.getConfig).mockResolvedValue({ terminals: { enabled: null, default: "" }, notifications: false });
+    vi.mocked(api.setConfig).mockResolvedValue(undefined);
+    let resolveAuth!: (value: { available: boolean; authorized: boolean }) => void;
+    vi.mocked(api.requestNotificationAuthorization).mockImplementationOnce(
+      (() =>
+        new Promise((resolve) => {
+          resolveAuth = resolve;
+        })) as unknown as typeof api.requestNotificationAuthorization,
+    );
+    renderPage();
+    await waitFor(() => expect(api.getConfig).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const checkbox = (await screen.findByRole("checkbox", { name: "enable desktop notifications" })) as HTMLInputElement;
+
+    fireEvent.click(checkbox); // ON (pending auth)
+    expect(checkbox.checked).toBe(true);
+    fireEvent.click(checkbox); // OFF immediately
+    expect(checkbox.checked).toBe(false);
+
+    await waitFor(() => expect(resolveAuth).toBeTypeOf("function"));
+    resolveAuth({ available: true, authorized: true });
+    await waitFor(() => expect(api.setConfig).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect(api.setConfig).toHaveBeenCalledTimes(1);
+    expect(api.setConfig).toHaveBeenLastCalledWith(expect.objectContaining({ notifications: false }));
+    expect(checkbox.checked).toBe(false);
+  });
 });

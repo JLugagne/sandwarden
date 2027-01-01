@@ -7,7 +7,7 @@ import { useConnectionStatus } from "@/app/RealtimeProvider";
 import { errorMessage, useApiMutation } from "@/hooks/useApiMutation";
 import { useToasts } from "@/components/Toaster";
 import { useConfigStaleness } from "@/hooks/useConfigStaleness";
-import { stalenessKey } from "@/lib/config";
+import { stalenessKey, subscribeConfig } from "@/lib/config";
 import {
   fetchNotificationsEnabled,
   notificationsEnabled,
@@ -77,11 +77,15 @@ export function Layout() {
 
   useEffect(() => {
     let active = true;
+    const unsubscribe = subscribeConfig((config) => {
+      setNotificationsOn(config.notifications);
+    });
     void fetchNotificationsEnabled().then((enabled) => {
       if (active) setNotificationsOn(enabled);
     });
     return () => {
       active = false;
+      unsubscribe();
     };
   }, []);
 

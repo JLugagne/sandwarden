@@ -11,14 +11,29 @@ import (
 // is returned unchanged.
 func ExpandHome(path string) string {
 	path = strings.TrimSpace(path)
-	if path != "~" && !strings.HasPrefix(path, "~/") {
-		return path
+	if path == "~" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return path
+		}
+		return home
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return path
+	if strings.HasPrefix(path, "~:") {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return path
+		}
+		return home + path[1:]
 	}
-	return filepath.Join(home, strings.TrimPrefix(strings.TrimPrefix(path, "~"), "/"))
+	sep := string(os.PathSeparator)
+	if strings.HasPrefix(path, "~/") || (sep != "/" && strings.HasPrefix(path, "~"+sep)) {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return path
+		}
+		return filepath.Join(home, path[2:])
+	}
+	return path
 }
 
 // normalize expands ~ in host paths so the runtime always sees absolute

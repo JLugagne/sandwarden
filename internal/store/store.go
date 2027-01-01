@@ -9,6 +9,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/url"
+	"path/filepath"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -74,7 +76,6 @@ var legacyTables = []string{
 	"profile_skill_items",
 	"sandbox_skill_items",
 	"kit_stores",
-	"kit_items",
 	"profile_mounts",
 	"profile_caches",
 	"sandbox_profile_optouts",
@@ -83,8 +84,12 @@ var legacyTables = []string{
 
 // Open opens (or creates) the SQLite index at path.
 func Open(path string) (*Store, error) {
-	dsn := fmt.Sprintf("file:%s?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)", path)
-	db, err := sql.Open("sqlite", dsn)
+	u := url.URL{
+		Scheme:   "file",
+		Path:     filepath.ToSlash(path),
+		RawQuery: "_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)",
+	}
+	db, err := sql.Open("sqlite", u.String())
 	if err != nil {
 		return nil, err
 	}
@@ -99,26 +104,47 @@ func Open(path string) (*Store, error) {
 
 func (s *Store) init(ctx context.Context) error {
 	// Legacy tables carry foreign keys between them; enforcement must be off
-	// for the drops to succeed regardless of order.
+	// for the drops to succeed regardless of order. SQLite treats PRAGMA
+	// foreign_keys as a no-op inside a transaction, so toggle it outside.
 	if _, err := s.db.ExecContext(ctx, "PRAGMA foreign_keys = OFF"); err != nil {
 		return fmt.Errorf("disable foreign keys: %w", err)
 	}
+	fkRestored := false
+	defer func() {
+		if !fkRestored {
+			_, _ = s.db.ExecContext(ctx, "PRAGMA foreign_keys = ON")
+		}
+	}()
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin migration transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
 	for _, table := range legacyTables {
-		if _, err := s.db.ExecContext(ctx, "DROP TABLE IF EXISTS "+table); err != nil {
+		if _, err := tx.ExecContext(ctx, "DROP TABLE IF EXISTS "+table); err != nil {
 			return fmt.Errorf("drop legacy table %s: %w", table, err)
 		}
 	}
-	if err := s.dropLegacyAppliedRules(ctx); err != nil {
+	if err := dropLegacyKitItems(ctx, tx); err != nil {
+		return fmt.Errorf("reset legacy kit_items: %w", err)
+	}
+	if err := dropLegacyAppliedRules(ctx, tx); err != nil {
 		return fmt.Errorf("reset legacy ledger: %w", err)
+	}
+	for _, stmt := range schema {
+		if _, err := tx.ExecContext(ctx, stmt); err != nil {
+			return fmt.Errorf("create schema: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit migration transaction: %w", err)
 	}
 	if _, err := s.db.ExecContext(ctx, "PRAGMA foreign_keys = ON"); err != nil {
 		return fmt.Errorf("enable foreign keys: %w", err)
 	}
-	for _, stmt := range schema {
-		if _, err := s.db.ExecContext(ctx, stmt); err != nil {
-			return fmt.Errorf("create schema: %w", err)
-		}
-	}
+	fkRestored = true
 	return nil
 }
 
@@ -135,15 +161,10 @@ func now() string {
 	return time.Now().UTC().Format(time.RFC3339)
 }
 
-// dropLegacyAppliedRules removes an applied_rules table left by the pre-fleet
-// schema, whose profile_id/sandbox_name columns no longer match the code.
-// Unlike the rediscoverable catalog tables it is not dropped unconditionally:
-// a ledger already in the current shape cannot be rebuilt from files and must
-// survive every reopen. The new table is created by the schema pass.
-func (s *Store) dropLegacyAppliedRules(ctx context.Context) error {
-	rows, err := s.db.QueryContext(ctx, `PRAGMA table_info(applied_rules)`)
+func tableColumns(ctx context.Context, tx *sql.Tx, table string) ([]string, error) {
+	rows, err := tx.QueryContext(ctx, "PRAGMA table_info("+table+")")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var columns []string
 	for rows.Next() {
@@ -157,22 +178,56 @@ func (s *Store) dropLegacyAppliedRules(ctx context.Context) error {
 		)
 		if err := rows.Scan(&cid, &name, &ctype, &notNull, &dflt, &pk); err != nil {
 			rows.Close()
-			return err
+			return nil, err
 		}
 		columns = append(columns, name)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return columns, nil
+}
+
+// dropLegacyKitItems drops a pre-fleet kit_items table that still carries the
+// legacy store_id column instead of store.
+func dropLegacyKitItems(ctx context.Context, tx *sql.Tx) error {
+	columns, err := tableColumns(ctx, tx, "kit_items")
+	if err != nil || len(columns) == 0 {
 		return err
 	}
-	if len(columns) == 0 {
-		return nil
+	hasStore := false
+	hasStoreID := false
+	for _, name := range columns {
+		if name == "store" {
+			hasStore = true
+		}
+		if name == "store_id" {
+			hasStoreID = true
+		}
+	}
+	if hasStoreID && !hasStore {
+		_, err = tx.ExecContext(ctx, "DROP TABLE kit_items")
+		return err
+	}
+	return nil
+}
+
+// dropLegacyAppliedRules removes an applied_rules table left by the pre-fleet
+// schema, whose profile_id/sandbox_name columns no longer match the code.
+// Unlike the rediscoverable catalog tables it is not dropped unconditionally:
+// a ledger already in the current shape cannot be rebuilt from files and must
+// survive every reopen. The new table is created by the schema pass.
+func dropLegacyAppliedRules(ctx context.Context, tx *sql.Tx) error {
+	columns, err := tableColumns(ctx, tx, "applied_rules")
+	if err != nil || len(columns) == 0 {
+		return err
 	}
 	for _, name := range columns {
 		if name == "sandbox" {
 			return nil
 		}
 	}
-	_, err = s.db.ExecContext(ctx, "DROP TABLE applied_rules")
+	_, err = tx.ExecContext(ctx, "DROP TABLE applied_rules")
 	return err
 }

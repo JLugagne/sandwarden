@@ -20,26 +20,36 @@ import (
 // wedged sandbox cannot leave the GUI waiting forever.
 var deleteSandboxTimeout = 2 * time.Minute
 
+type applySlot struct {
+	gen    uint64
+	cancel context.CancelFunc
+}
+
 // App coordinates the sandboxd client, the filesystem fleet, the derived
 // store index, the event hub and background jobs.
 type App struct {
-	Sbx         *sbx.Client
-	Store       *store.Store
-	Fleet       *fleet.Fleet
-	Hub         *Hub
-	Jobs        *JobBroker
-	notifier    *notifier
-	stats       *statsTracker
-	mu            sync.Mutex
-	rootCtx       context.Context
+	Sbx      *sbx.Client
+	Store    *store.Store
+	Fleet    *fleet.Fleet
+	Hub      *Hub
+	Jobs     *JobBroker
+	notifier *notifier
+	stats    *statsTracker
+	mu       sync.Mutex
+	rootCtx  context.Context
+	// blockMu serializes checkBlocked so daemon fetches and signature/seen
+	// updates cannot interleave out of order.
+	blockMu       sync.Mutex
 	seenBlocked   map[string]bool
 	blockedSeeded bool
 	lastLogSig    string
-	// stopping tracks sandboxes with an in-flight stop. The stats sampler must
-	// not touch them: `sbx exec` starts a stopped sandbox, and the daemon keeps
-	// reporting a stopping sandbox as running until the stop completes, so any
-	// probe would boot it right back up.
-	stopping     map[string]bool
+	// stopping refcounts sandboxes with an in-flight stop. The stats sampler
+	// and background convergence must not touch them: `sbx exec` starts a
+	// stopped sandbox, and the daemon keeps reporting a stopping sandbox as
+	// running until the stop completes, so any probe would boot it right back up.
+	stopping     map[string]int
+	applySeq     uint64
+	applyCancel  map[string]applySlot
 	applyBackoff *backoff
 	// searchMu guards the lazily built search index.
 	searchMu sync.Mutex
@@ -58,7 +68,8 @@ func New(client *sbx.Client, st *store.Store, fl *fleet.Fleet) *App {
 		Hub:         NewHub(),
 		Jobs:        NewJobBroker(nil),
 		seenBlocked: map[string]bool{},
-		stopping:    map[string]bool{},
+		stopping:    map[string]int{},
+		applyCancel: map[string]applySlot{},
 	}
 	a.Jobs = NewJobBroker(a.Hub)
 	a.notifier = newNotifier(a.publishTopic)
@@ -67,36 +78,49 @@ func New(client *sbx.Client, st *store.Store, fl *fleet.Fleet) *App {
 	return a
 }
 
-// DeleteSandbox unapplies every profile from the sandbox, removes it from the
-// daemon, and drops the config directory when the caller asked to purge it.
+// DeleteSandbox removes a sandbox from the daemon first (so a failed delete
+// never strips a live sandbox of its rules), then unapplies all ledger rules
+// recorded for it, clears the ledger rows, and drops the config directory when
+// the caller asked to purge it.
 func (a *App) DeleteSandbox(ctx context.Context, name string, force, purgeConfig bool) error {
-	ctx, cancel := context.WithTimeout(ctx, deleteSandboxTimeout)
+	deleteCtx, cancel := context.WithTimeout(ctx, deleteSandboxTimeout)
 	defer cancel()
 
-	var current *fleet.Sandbox
-	if s, ok := a.Fleet.SandboxByName(name); ok {
-		current = s
-		for _, slug := range s.App.Profiles {
-			if p, found := a.Fleet.Profile(slug); found {
-				if err := a.unapplyProfileFromTarget(ctx, p, name); err != nil {
+	if err := a.withFleetLock(func() error {
+		if err := a.Sbx.DeleteSandbox(deleteCtx, name, force); err != nil {
+			if errors.Is(err, context.DeadlineExceeded) {
+				return fmt.Errorf("sandboxd did not answer the delete of %q within %s; it may be stuck, restart it with `sbx daemon restart`: %w", name, deleteSandboxTimeout, err)
+			}
+			return err
+		}
+		all, err := a.Store.ListAllAppliedRules(ctx)
+		if err != nil {
+			return err
+		}
+		for _, ar := range all {
+			if ar.Sandbox != name {
+				continue
+			}
+			if err := a.removeAppliedRule(deleteCtx, ar); err != nil {
+				return fmt.Errorf("remove rule %q: %w", ar.Pattern, err)
+			}
+			if err := a.Store.DeleteAppliedRule(ctx, ar.ID); err != nil {
+				return err
+			}
+		}
+		if err := a.Store.ClearAppliedForSandbox(ctx, name); err != nil {
+			return err
+		}
+		if purgeConfig {
+			if current, ok := a.Fleet.SandboxByName(name); ok {
+				if err := a.Fleet.DeleteSandbox(current.Slug); err != nil {
 					return err
 				}
 			}
 		}
-	}
-	if err := a.Sbx.DeleteSandbox(ctx, name, force); err != nil {
-		if errors.Is(err, context.DeadlineExceeded) {
-			return fmt.Errorf("sandboxd did not answer the delete of %q within %s; it may be stuck, restart it with `sbx daemon restart`: %w", name, deleteSandboxTimeout, err)
-		}
+		return nil
+	}); err != nil {
 		return err
-	}
-	if err := a.Store.ClearAppliedForSandbox(ctx, name); err != nil {
-		return err
-	}
-	if purgeConfig && current != nil {
-		if err := a.Fleet.DeleteSandbox(current.Slug); err != nil {
-			return err
-		}
 	}
 	a.Notify(TopicSandboxes)
 	a.Notify(TopicCaches)
@@ -104,14 +128,28 @@ func (a *App) DeleteSandbox(ctx context.Context, name string, force, purgeConfig
 	return nil
 }
 
+// MigrateSandbox converts a legacy spec.yaml sandbox directory to sbxenv.yaml
+// under the fleet lock.
+func (a *App) MigrateSandbox(slug string) (bool, error) {
+	var changed bool
+	err := a.withFleetLock(func() error {
+		var err error
+		changed, err = a.Fleet.MigrateSandbox(slug)
+		return err
+	})
+	return changed, err
+}
+
 // SetSandboxRunArgs stores the custom arguments appended after -- on connect.
 func (a *App) SetSandboxRunArgs(ctx context.Context, name, args string) error {
-	s, err := a.ensureSandboxConfig(ctx, name)
-	if err != nil {
-		return err
-	}
-	s.App.RunArgs = strings.TrimSpace(args)
-	if err := a.Fleet.SaveSandbox(s); err != nil {
+	if err := a.withFleetLock(func() error {
+		s, err := a.ensureSandboxConfig(ctx, name)
+		if err != nil {
+			return err
+		}
+		s.App.RunArgs = strings.TrimSpace(args)
+		return a.Fleet.SaveSandbox(s)
+	}); err != nil {
 		return err
 	}
 	a.Notify(TopicSandboxes)
@@ -128,7 +166,11 @@ func (a *App) StartSandbox(ctx context.Context, name string) error {
 	}
 	a.Notify(TopicSandboxes)
 	a.Notify(TopicSandbox(name))
-	go a.applyWhenReady(a.jobContext(), name)
+	applyCtx, done := a.startApplyContext(name, a.jobContext())
+	go func() {
+		defer done()
+		a.applyWhenReady(applyCtx, name)
+	}()
 	return nil
 }
 
@@ -147,28 +189,64 @@ func (a *App) StopSandbox(ctx context.Context, name string) error {
 	return nil
 }
 
-// markStopping records that a stop is in flight for name.
-func (a *App) markStopping(name string) {
+// startApplyContext registers a cancellable context for a sandbox's
+// background convergence pass so StopSandbox can cancel it immediately.
+func (a *App) startApplyContext(name string, parent context.Context) (context.Context, func()) {
+	ctx, cancel := context.WithCancel(parent)
 	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.stopping == nil {
-		a.stopping = map[string]bool{}
+	if a.applyCancel == nil {
+		a.applyCancel = map[string]applySlot{}
 	}
-	a.stopping[name] = true
+	prev := a.applyCancel[name]
+	a.applySeq++
+	gen := a.applySeq
+	a.applyCancel[name] = applySlot{gen: gen, cancel: cancel}
+	a.mu.Unlock()
+	if prev.cancel != nil {
+		prev.cancel()
+	}
+	return ctx, func() {
+		cancel()
+		a.mu.Lock()
+		if cur, ok := a.applyCancel[name]; ok && cur.gen == gen {
+			delete(a.applyCancel, name)
+		}
+		a.mu.Unlock()
+	}
 }
 
-// clearStopping forgets an in-flight stop.
+// markStopping records that a stop is in flight for name and cancels any
+// pending applyWhenReady pass for it.
+func (a *App) markStopping(name string) {
+	a.mu.Lock()
+	if a.stopping == nil {
+		a.stopping = map[string]int{}
+	}
+	a.stopping[name]++
+	slot := a.applyCancel[name]
+	delete(a.applyCancel, name)
+	a.mu.Unlock()
+	if slot.cancel != nil {
+		slot.cancel()
+	}
+}
+
+// clearStopping decrements the in-flight stop count for name.
 func (a *App) clearStopping(name string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	delete(a.stopping, name)
+	if a.stopping[name] <= 1 {
+		delete(a.stopping, name)
+	} else {
+		a.stopping[name]--
+	}
 }
 
 // isStopping reports whether a stop is in flight for name.
 func (a *App) isStopping(name string) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.stopping[name]
+	return a.stopping[name] > 0
 }
 
 // CreateRequest is everything needed to create a sandbox and record its
@@ -279,15 +357,16 @@ func (a *App) AddMountAt(ctx context.Context, name, hostPath, target string, rea
 	if target != "" && !filepath.IsAbs(target) {
 		return errors.New("target path must be absolute")
 	}
-	return a.withFleetLock(func() error {
+	mount := fleet.MountRef{HostPath: hostPath, TargetPath: target, ReadOnly: readOnly}
+	wantTarget := mountTarget(hostPath, target)
+	if err := a.withFleetLock(func() error {
 		s, err := a.ensureSandboxConfig(ctx, name)
 		if err != nil {
 			return err
 		}
-		mount := fleet.MountRef{HostPath: hostPath, TargetPath: target, ReadOnly: readOnly}
 		replaced := false
 		for i, m := range s.App.Mounts {
-			if m.HostPath == mount.HostPath && m.TargetPath == mount.TargetPath {
+			if m.EffectiveTarget() == wantTarget {
 				s.App.Mounts[i] = mount
 				replaced = true
 				break
@@ -296,55 +375,58 @@ func (a *App) AddMountAt(ctx context.Context, name, hostPath, target string, rea
 		if !replaced {
 			s.App.Mounts = append(s.App.Mounts, mount)
 		}
-		if err := a.Fleet.SaveSandbox(s); err != nil {
+		return a.Fleet.SaveSandbox(s)
+	}); err != nil {
+		return err
+	}
+	a.Notify(TopicSandbox(name))
+	if info, err := a.Sbx.InspectSandbox(ctx, name); err == nil && info.Running() {
+		live, err := a.Sbx.Mounts(ctx, name)
+		if err != nil {
 			return err
 		}
-		if info, err := a.Sbx.InspectSandbox(ctx, name); err == nil && info.Running() {
-			live, err := a.Sbx.Mounts(ctx, name)
-			if err != nil {
+		current, err := a.releaseDriftedMount(ctx, name, live, hostPath, target, readOnly)
+		if err != nil {
+			return err
+		}
+		if !current {
+			if err := a.mountRef(ctx, name, mount); err != nil {
 				return err
-			}
-			current, err := a.releaseDriftedMount(ctx, name, live, hostPath, target, readOnly)
-			if err != nil {
-				return err
-			}
-			if !current {
-				if err := a.mountRef(ctx, name, mount); err != nil {
-					return err
-				}
 			}
 		}
-		a.Notify(TopicSandbox(name))
-		return nil
-	})
+	}
+	return nil
 }
 
 // RemoveMountAt removes a declared bind mount and detaches it if attached.
 func (a *App) RemoveMountAt(ctx context.Context, name, hostPath, target string) error {
-	return a.withFleetLock(func() error {
+	hostPath = fleet.ExpandHome(hostPath)
+	target = strings.TrimSpace(target)
+	wantTarget := mountTarget(hostPath, target)
+	if err := a.withFleetLock(func() error {
 		s, err := a.ensureSandboxConfig(ctx, name)
 		if err != nil {
 			return err
 		}
-		kept := s.App.Mounts[:0]
+		kept := make([]fleet.MountRef, 0, len(s.App.Mounts))
 		for _, m := range s.App.Mounts {
-			if m.HostPath == hostPath && m.TargetPath == target {
+			if m.EffectiveTarget() == wantTarget {
 				continue
 			}
 			kept = append(kept, m)
 		}
 		s.App.Mounts = kept
-		if err := a.Fleet.SaveSandbox(s); err != nil {
+		return a.Fleet.SaveSandbox(s)
+	}); err != nil {
+		return err
+	}
+	a.Notify(TopicSandbox(name))
+	if info, err := a.Sbx.InspectSandbox(ctx, name); err == nil && info.Running() {
+		if err := a.Sbx.UnmountFolderAt(ctx, name, hostPath, target); err != nil {
 			return err
 		}
-		if info, err := a.Sbx.InspectSandbox(ctx, name); err == nil && info.Running() {
-			if err := a.Sbx.UnmountFolderAt(ctx, name, hostPath, target); err != nil {
-				return err
-			}
-		}
-		a.Notify(TopicSandbox(name))
-		return nil
-	})
+	}
+	return nil
 }
 
 func (a *App) jobContext() context.Context {
@@ -356,14 +438,16 @@ func (a *App) jobContext() context.Context {
 	return context.Background()
 }
 
-func (a *App) sandboxNameSet(ctx context.Context) map[string]bool {
-	set := make(map[string]bool)
-	if sandboxes, err := a.Sbx.ListSandboxes(ctx); err == nil {
-		for _, s := range sandboxes {
-			set[s.Name] = true
-		}
+func (a *App) sandboxNameSet(ctx context.Context) (map[string]bool, error) {
+	sandboxes, err := a.Sbx.ListSandboxes(ctx)
+	if err != nil {
+		return nil, err
 	}
-	return set
+	set := make(map[string]bool, len(sandboxes))
+	for _, s := range sandboxes {
+		set[s.Name] = true
+	}
+	return set, nil
 }
 
 func (a *App) findNewSandbox(ctx context.Context, before map[string]bool) string {

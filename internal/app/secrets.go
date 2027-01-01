@@ -14,14 +14,26 @@ func (a *App) ListSecrets(ctx context.Context, scope string) (sbx.SecretList, er
 	if err != nil {
 		return sbx.SecretList{}, err
 	}
+	if all.Stored == nil {
+		all.Stored = []sbx.Secret{}
+	}
+	if all.Custom == nil {
+		all.Custom = []sbx.CustomSecret{}
+	}
 	if scope == "" {
 		return all, nil
 	}
 	want := scope
-	if scope == "global" {
+	switch scope {
+	case "global":
 		want = ""
+	case "host-only":
+		want = sbx.SecretScopeHostOnly
 	}
-	var out sbx.SecretList
+	out := sbx.SecretList{
+		Stored: []sbx.Secret{},
+		Custom: []sbx.CustomSecret{},
+	}
 	for _, s := range all.Stored {
 		if s.Scope == want {
 			out.Stored = append(out.Stored, s)

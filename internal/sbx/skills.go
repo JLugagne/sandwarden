@@ -17,7 +17,7 @@ type NativeSkill struct {
 
 // ListSkills returns every skill installed in `sbx skills`.
 func (c *Client) ListSkills(ctx context.Context) ([]NativeSkill, error) {
-	raw, err := c.runCLI(ctx, nil, nil, "skills", "ls", "--json")
+	raw, _, err := c.runCLIStreams(ctx, nil, nil, "skills", "ls", "--json")
 	if err != nil {
 		return nil, err
 	}
@@ -41,13 +41,14 @@ func (c *Client) AddSkills(ctx context.Context, repo string, names []string, for
 	if repo == "" {
 		return errors.New("repository is required")
 	}
-	args := []string{"skills", "add", repo}
+	args := []string{"skills", "add"}
 	if force {
 		args = append(args, "--force")
 	}
 	for _, name := range cleanNonBlank(names) {
 		args = append(args, "--skill", name)
 	}
+	args = append(args, "--", repo)
 	_, err := c.runCLI(ctx, nil, nil, args...)
 	return err
 }
@@ -67,7 +68,7 @@ func (c *Client) ImportSkills(ctx context.Context, dryRun, force bool) (string, 
 
 // UpdateSkills updates all repository-installed skills, or only the named ones.
 func (c *Client) UpdateSkills(ctx context.Context, names ...string) error {
-	args := append([]string{"skills", "update"}, cleanNonBlank(names)...)
+	args := append([]string{"skills", "update", "--"}, cleanNonBlank(names)...)
 	_, err := c.runCLI(ctx, nil, nil, args...)
 	return err
 }
@@ -78,7 +79,7 @@ func (c *Client) RemoveSkills(ctx context.Context, names ...string) error {
 	if len(cleaned) == 0 {
 		return errors.New("at least one skill name is required")
 	}
-	args := append([]string{"skills", "rm"}, cleaned...)
+	args := append([]string{"skills", "rm", "--"}, cleaned...)
 	_, err := c.runCLI(ctx, nil, nil, args...)
 	return err
 }

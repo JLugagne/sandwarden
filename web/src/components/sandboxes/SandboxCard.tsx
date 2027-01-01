@@ -73,6 +73,7 @@ export function SandboxCard({ sandbox }: { sandbox: SandboxSummary }) {
         aria-label={`Open ${sandbox.name} settings`}
         onClick={openSettings}
         onKeyDown={(event) => {
+          if (event.target !== event.currentTarget) return;
           if (event.key === "Enter" || event.key === " ") {
             event.preventDefault();
             openSettings();

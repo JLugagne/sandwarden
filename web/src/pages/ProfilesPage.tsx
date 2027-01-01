@@ -138,7 +138,10 @@ export function ProfilesPage() {
       />
 
       <div className="flex flex-col gap-4">
-        <NewProfileForm onSubmit={(body) => create.mutate(body)} busy={create.isPending} />
+        <NewProfileForm
+          onSubmit={(body, onSuccess) => create.mutate(body, { onSuccess })}
+          busy={create.isPending}
+        />
 
         <ErrorNoteIfAny error={profiles.error} />
         {profiles.isLoading ? (
@@ -302,11 +305,24 @@ function ProfileCard({
   );
 }
 
-function NewProfileForm({ onSubmit, busy }: { onSubmit: (body: ProfileBody) => void; busy: boolean }) {
+function NewProfileForm({
+  onSubmit,
+  busy,
+}: {
+  onSubmit: (body: ProfileBody, onSuccess: () => void) => void;
+  busy: boolean;
+}) {
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [isDefault, setIsDefault] = useState(false);
   const [isGlobal, setIsGlobal] = useState(false);
+
+  function reset() {
+    setName("");
+    setDescription("");
+    setIsDefault(false);
+    setIsGlobal(false);
+  }
 
   return (
     <Panel title="New profile">
@@ -341,11 +357,10 @@ function NewProfileForm({ onSubmit, busy }: { onSubmit: (body: ProfileBody) => v
           disabled={!name.trim()}
           loading={busy}
           onClick={() => {
-            onSubmit({ name: name.trim(), description: description.trim(), is_default: isDefault, is_global: isGlobal });
-            setName("");
-            setDescription("");
-            setIsDefault(false);
-            setIsGlobal(false);
+            onSubmit(
+              { name: name.trim(), description: description.trim(), is_default: isDefault, is_global: isGlobal },
+              reset,
+            );
           }}
         >
           <IconPlus /> Create
@@ -417,7 +432,10 @@ function RulesSection({
   profile: ProfileView;
   addRule: {
     isPending: boolean;
-    mutate: (variables: { slug: string; decision: string; pattern: string }) => void;
+    mutate: (
+      variables: { slug: string; decision: string; pattern: string },
+      options?: { onSuccess?: () => void },
+    ) => void;
   };
   removeRule: {
     isPending: boolean;
@@ -475,14 +493,30 @@ function RulesSection({
           )}
         </tbody>
       </TableWrap>
-      <AddRuleRow busy={addRule.isPending} onAdd={(decision, pattern) => addRule.mutate({ slug: profile.slug, decision, pattern })} />
+      <AddRuleRow
+        busy={addRule.isPending}
+        onAdd={(decision, pattern, onSuccess) =>
+          addRule.mutate({ slug: profile.slug, decision, pattern }, { onSuccess })
+        }
+      />
     </div>
   );
 }
 
-function AddRuleRow({ busy, onAdd }: { busy: boolean; onAdd: (decision: string, pattern: string) => void }) {
+function AddRuleRow({
+  busy,
+  onAdd,
+}: {
+  busy: boolean;
+  onAdd: (decision: string, pattern: string, onSuccess: () => void) => void;
+}) {
   const [decision, setDecision] = useState("allow");
   const [pattern, setPattern] = useState("");
+  const submit = () => {
+    const trimmed = pattern.trim();
+    if (!trimmed) return;
+    onAdd(decision, trimmed, () => setPattern(""));
+  };
   return (
     <div className="mt-4 flex flex-wrap items-center gap-2">
       <Select value={decision} onChange={(event) => setDecision(event.target.value)} className="w-28">
@@ -495,20 +529,10 @@ function AddRuleRow({ busy, onAdd }: { busy: boolean; onAdd: (decision: string, 
         placeholder="*.example.com or example.com:443"
         className="max-w-md flex-1 font-mono text-xs"
         onKeyDown={(event) => {
-          if (event.key === "Enter" && pattern.trim()) {
-            onAdd(decision, pattern.trim());
-            setPattern("");
-          }
+          if (event.key === "Enter") submit();
         }}
       />
-      <Button
-        disabled={!pattern.trim()}
-        loading={busy}
-        onClick={() => {
-          onAdd(decision, pattern.trim());
-          setPattern("");
-        }}
-      >
+      <Button disabled={!pattern.trim()} loading={busy} onClick={submit}>
         Add rule
       </Button>
     </div>
@@ -523,7 +547,7 @@ function MountsSection({
   removeBusyKey,
 }: {
   profile: ProfileView;
-  add: (body: MountInput) => void;
+  add: (body: MountInput, onSuccess: () => void) => void;
   remove: (hostPath: string, targetPath: string) => void;
   addBusy: boolean;
   removeBusyKey: string | null;
@@ -614,10 +638,11 @@ function MountsSection({
           disabled={!host.trim()}
           loading={addBusy}
           onClick={() => {
-            add({ host_path: host.trim(), target_path: target.trim(), read_only: readOnly });
-            setHost("");
-            setTarget("");
-            setReadOnly(false);
+            add({ host_path: host.trim(), target_path: target.trim(), read_only: readOnly }, () => {
+              setHost("");
+              setTarget("");
+              setReadOnly(false);
+            });
           }}
         >
           <IconPlus /> Add mount
@@ -637,7 +662,7 @@ function CachesSection({
 }: {
   profile: ProfileView;
   caches: CacheView[];
-  add: (cacheSlug: string) => void;
+  add: (cacheSlug: string, onSuccess: () => void) => void;
   remove: (cacheSlug: string) => void;
   addBusy: boolean;
   removeBusySlug: string | null;
@@ -712,8 +737,7 @@ function CachesSection({
               disabled={!selected}
               loading={addBusy}
               onClick={() => {
-                add(selected);
-                setSelected("");
+                add(selected, () => setSelected(""));
               }}
             >
               Add cache
@@ -743,19 +767,31 @@ function ProfileDialog({
   busy: boolean;
   onClose: () => void;
   onSave: (body: ProfileBody) => void;
-  addRule: { isPending: boolean; mutate: (variables: { slug: string; decision: string; pattern: string }) => void };
+  addRule: {
+    isPending: boolean;
+    mutate: (
+      variables: { slug: string; decision: string; pattern: string },
+      options?: { onSuccess?: () => void },
+    ) => void;
+  };
   removeRule: {
     isPending: boolean;
     variables?: { slug: string; decision: string; pattern: string };
     mutate: (variables: { slug: string; decision: string; pattern: string }) => void;
   };
-  addMount: { isPending: boolean; mutate: (variables: { slug: string; body: MountInput }) => void };
+  addMount: {
+    isPending: boolean;
+    mutate: (variables: { slug: string; body: MountInput }, options?: { onSuccess?: () => void }) => void;
+  };
   removeMount: {
     isPending: boolean;
     variables?: { slug: string; hostPath: string; targetPath: string };
     mutate: (variables: { slug: string; hostPath: string; targetPath: string }) => void;
   };
-  addCache: { isPending: boolean; mutate: (variables: { slug: string; cacheSlug: string }) => void };
+  addCache: {
+    isPending: boolean;
+    mutate: (variables: { slug: string; cacheSlug: string }, options?: { onSuccess?: () => void }) => void;
+  };
   removeCache: {
     isPending: boolean;
     variables?: { slug: string; cacheSlug: string };
@@ -833,7 +869,7 @@ function ProfileDialog({
           {tab === "mounts" ? (
             <MountsSection
               profile={profile}
-              add={(body) => addMount.mutate({ slug: profile.slug, body })}
+              add={(body, onSuccess) => addMount.mutate({ slug: profile.slug, body }, { onSuccess })}
               remove={(hostPath, targetPath) => removeMount.mutate({ slug: profile.slug, hostPath, targetPath })}
               addBusy={addMount.isPending}
               removeBusyKey={
@@ -847,7 +883,7 @@ function ProfileDialog({
             <CachesSection
               profile={profile}
               caches={caches}
-              add={(cacheSlug) => addCache.mutate({ slug: profile.slug, cacheSlug })}
+              add={(cacheSlug, onSuccess) => addCache.mutate({ slug: profile.slug, cacheSlug }, { onSuccess })}
               remove={(cacheSlug) => removeCache.mutate({ slug: profile.slug, cacheSlug })}
               addBusy={addCache.isPending}
               removeBusySlug={removeCache.isPending ? removeCache.variables?.cacheSlug ?? null : null}

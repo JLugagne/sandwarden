@@ -15,6 +15,7 @@ export function TerminalTab({ name, running }: { name: string; running: boolean 
   const logRef = useStickToBottom<HTMLPreElement>(job.output);
 
   async function run() {
+    if (starting) return;
     const trimmed = command.trim();
     if (!trimmed) return;
     const id = newJobId();
@@ -24,7 +25,9 @@ export function TerminalTab({ name, running }: { name: string; running: boolean 
     try {
       await api.exec(name, trimmed, id);
     } catch (error) {
-      toast.push({ tone: "danger", title: "Command failed to start", body: errorMessage(error) });
+      const message = errorMessage(error);
+      jobHub.dispatch(id, { kind: "done", error: message });
+      toast.push({ tone: "danger", title: "Command failed to start", body: message });
     } finally {
       setStarting(false);
     }

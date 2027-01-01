@@ -54,7 +54,7 @@ func TestKitAddAttachesAndPersists(t *testing.T) {
 		t.Fatalf("kit add: %v", err)
 	}
 	mustContain(t, stdout, "attached kit ./mcp-postgres to sandbox alpha")
-	env.requireSbxCall(t, "kit add alpha ./mcp-postgres")
+	env.requireSbxCall(t, "kit add -- alpha ./mcp-postgres")
 
 	fresh, err := fleet.Open(env.opts.ConfigDir)
 	if err != nil {
@@ -83,7 +83,7 @@ func TestKitAddPassesKitArgs(t *testing.T) {
 	if _, _, err := env.execute(t, "kit", "add", "alpha", "./mcp-postgres", "--kit-arg", "repo=acme/app"); err != nil {
 		t.Fatalf("kit add: %v", err)
 	}
-	env.requireSbxCall(t, "kit add alpha ./mcp-postgres --kit-arg repo=acme/app")
+	env.requireSbxCall(t, "kit add --kit-arg repo=acme/app -- alpha ./mcp-postgres")
 
 	fresh, err := fleet.Open(env.opts.ConfigDir)
 	if err != nil {

@@ -1,17 +1,7 @@
 import { Link } from "react-router-dom";
-import { Badge, Description, DescriptionList, Panel } from "@/components/ui";
-import type { SandboxDetail } from "@/types";
+import { Panel } from "@/components/ui";
 
-const MODE_META: Record<string, { label: string; tone: "neutral" | "accent" | "warning" }> = {
-  off: { label: "off", tone: "warning" },
-  readonly: { label: "readonly", tone: "accent" },
-  readwrite: { label: "readwrite", tone: "neutral" },
-};
-
-export function SkillsTab({ detail }: { name: string; detail: SandboxDetail }) {
-  const mode = detail.skills_mode || "";
-  const meta = MODE_META[mode];
-
+export function SkillsTab() {
   return (
     <Panel
       title="Skills"
@@ -30,13 +20,6 @@ export function SkillsTab({ detail }: { name: string; detail: SandboxDetail }) {
           </Link>{" "}
           page. Each sandbox mounts the global store according to its skills mode configured at creation time.
         </p>
-        {mode ? (
-          <DescriptionList>
-            <Description label="Skills mode">
-              {meta ? <Badge tone={meta.tone}>{meta.label}</Badge> : <Badge>{mode}</Badge>}
-            </Description>
-          </DescriptionList>
-        ) : null}
       </div>
     </Panel>
   );

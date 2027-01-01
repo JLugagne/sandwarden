@@ -5,7 +5,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 )
@@ -37,7 +39,11 @@ func (c *Client) StreamEvents(ctx context.Context, types []string, handle func(E
 	if err != nil {
 		return err
 	}
-	resp, err := c.http.Do(req)
+	httpClient := c.streamHTTP
+	if httpClient == nil {
+		httpClient = c.http
+	}
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("subscribe events: %w", err)
 	}
@@ -46,21 +52,30 @@ func (c *Client) StreamEvents(ctx context.Context, types []string, handle func(E
 		return decodeError(resp)
 	}
 
-	scanner := bufio.NewScanner(resp.Body)
-	scanner.Buffer(make([]byte, 0, 64*1024), 1<<20)
-	for scanner.Scan() {
-		line := bytes.TrimSpace(scanner.Bytes())
-		if len(line) == 0 {
-			continue
-		}
-		var ev Event
-		if err := json.Unmarshal(line, &ev); err != nil {
-			continue
-		}
-		ev.Raw = append(json.RawMessage(nil), line...)
-		if err := handle(ev); err != nil {
+	reader := bufio.NewReader(resp.Body)
+	for {
+		if err := ctx.Err(); err != nil {
 			return err
 		}
+		line, readErr := reader.ReadBytes('\n')
+		trimmed := bytes.TrimSpace(line)
+		if len(trimmed) > 0 {
+			var ev Event
+			if err := json.Unmarshal(trimmed, &ev); err == nil {
+				ev.Raw = append(json.RawMessage(nil), trimmed...)
+				if err := handle(ev); err != nil {
+					return err
+				}
+			}
+		}
+		if readErr != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if errors.Is(readErr, io.EOF) {
+				return nil
+			}
+			return readErr
+		}
 	}
-	return scanner.Err()
 }

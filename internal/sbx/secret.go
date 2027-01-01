@@ -79,7 +79,7 @@ func normalizeScope(scope string) string {
 
 // ListSecrets returns every stored secret across all scopes.
 func (c *Client) ListSecrets(ctx context.Context) (SecretList, error) {
-	raw, err := c.runCLI(ctx, nil, nil, "secret", "ls", "--json")
+	raw, _, err := c.runCLIStreams(ctx, nil, nil, "secret", "ls", "--json")
 	if err != nil {
 		return SecretList{}, err
 	}
@@ -128,12 +128,14 @@ func (c *Client) checkNotStored(ctx context.Context, scope, typ, name string, ov
 	if overwrite {
 		return nil
 	}
+	scope = normalizeScope(strings.TrimSpace(scope))
+	name = strings.TrimSpace(name)
 	list, err := c.ListSecrets(ctx)
 	if err != nil {
 		return fmt.Errorf("cannot check existing secrets: %w", err)
 	}
 	for _, s := range list.Stored {
-		if s.Type == typ && s.Name == name && s.Scope == scope {
+		if s.Type == typ && strings.TrimSpace(s.Name) == name && normalizeScope(strings.TrimSpace(s.Scope)) == scope {
 			return fmt.Errorf("%s %q already exists in this scope; enable overwrite to replace it", typ, name)
 		}
 	}
@@ -168,10 +170,14 @@ func (c *Client) SetServiceSecret(ctx context.Context, spec ServiceSecretSpec) e
 	if sources != 1 {
 		return errors.New("provide exactly one of value, ref or command")
 	}
+	if spec.Ref == "" && spec.Command == "" && strings.ContainsAny(spec.Value, "\r\n") {
+		return errors.New("service secret value must not contain newlines")
+	}
 	if err := c.checkNotStored(ctx, spec.Scope, "service", spec.Service, spec.Overwrite); err != nil {
 		return err
 	}
-	args := append([]string{"secret", "set", spec.Service}, scopeArgs(spec.Scope)...)
+	args := []string{"secret", "set"}
+	args = append(args, scopeArgs(spec.Scope)...)
 	if spec.Overwrite {
 		args = append(args, "--force")
 	}
@@ -187,6 +193,7 @@ func (c *Client) SetServiceSecret(ctx context.Context, spec ServiceSecretSpec) e
 	if spec.Refresh != "" && (spec.Ref != "" || spec.Command != "") {
 		args = append(args, "--refresh", spec.Refresh)
 	}
+	args = append(args, "--", spec.Service)
 	_, err := c.runCLI(ctx, stdin, nil, args...)
 	return err
 }
@@ -209,6 +216,9 @@ func (c *Client) SetRegistrySecret(ctx context.Context, spec RegistrySecretSpec)
 	}
 	if spec.Password == "" {
 		return errors.New("registry password is required")
+	}
+	if strings.ContainsAny(spec.Password, "\r\n") {
+		return errors.New("registry password must not contain newlines")
 	}
 	if err := c.checkNotStored(ctx, spec.Scope, "registry", spec.Host, spec.Overwrite); err != nil {
 		return err
@@ -248,11 +258,19 @@ type CustomSecretSpec struct {
 	Overwrite   bool
 }
 
-// SetCustomSecret stores or replaces a custom secret. Overwrite removes the
-// existing entry by placeholder first, since set-custom has no --force.
+// SetCustomSecret stores or replaces a custom secret. When Overwrite is set,
+// set-custom is attempted first so a failing invocation never destroys the
+// existing entry; only when the CLI reports an existing-entry conflict does it
+// remove the old placeholder and retry (restoring ref/command entries on retry
+// failure when possible).
 func (c *Client) SetCustomSecret(ctx context.Context, spec CustomSecretSpec) error {
 	if len(spec.Hosts) == 0 {
 		return errors.New("at least one host is required")
+	}
+	for _, host := range spec.Hosts {
+		if strings.TrimSpace(host) == "" {
+			return errors.New("host must not be blank")
+		}
 	}
 	if strings.TrimSpace(spec.Env) == "" {
 		return errors.New("env var name is required")
@@ -260,12 +278,56 @@ func (c *Client) SetCustomSecret(ctx context.Context, spec CustomSecretSpec) err
 	if countSources(spec.Value, spec.Ref, spec.Command) != 1 {
 		return errors.New("provide exactly one of value, ref or command")
 	}
-	if spec.Overwrite && spec.Placeholder != "" {
-		rmArgs := append([]string{"secret", "rm"}, scopeArgs(spec.Scope)...)
-		rmArgs = append(rmArgs, "--placeholder", spec.Placeholder, "-f")
-		_, _ = c.runCLI(ctx, nil, nil, rmArgs...)
+
+	args := buildCustomSecretArgs(spec)
+	_, err := c.runCLI(ctx, nil, nil, args...)
+	if err == nil || !spec.Overwrite || strings.TrimSpace(spec.Placeholder) == "" || !isAlreadyExistsErr(err) {
+		return err
 	}
 
+	// Best-effort snapshot of the existing entry so ref/command secrets can be
+	// restored if the replacement fails after removing the old placeholder.
+	var previous *CustomSecret
+	if list, listErr := c.ListSecrets(ctx); listErr == nil {
+		normScope := normalizeScope(strings.TrimSpace(spec.Scope))
+		for i := range list.Custom {
+			s := list.Custom[i]
+			if s.Placeholder == spec.Placeholder && normalizeScope(strings.TrimSpace(s.Scope)) == normScope {
+				previous = &s
+				break
+			}
+		}
+	}
+
+	if rmErr := c.RemoveCustomSecret(ctx, spec.Scope, spec.Placeholder); rmErr != nil {
+		return fmt.Errorf("replace custom secret: remove existing placeholder %q: %w", spec.Placeholder, rmErr)
+	}
+	_, retryErr := c.runCLI(ctx, nil, nil, args...)
+	if retryErr == nil {
+		return nil
+	}
+	if previous != nil && (previous.Kind == "command" || previous.Kind == "ref" || previous.Kind == "op" || previous.Kind == "aws") && previous.Source != "" {
+		restore := CustomSecretSpec{
+			Scope:       spec.Scope,
+			Hosts:       previous.Targets,
+			Env:         previous.Env,
+			Placeholder: previous.Placeholder,
+			Refresh:     previous.Refresh,
+		}
+		if previous.Kind == "command" {
+			restore.Command = previous.Source
+		} else {
+			restore.Ref = previous.Source
+		}
+		if _, restoreErr := c.runCLI(ctx, nil, nil, buildCustomSecretArgs(restore)...); restoreErr != nil {
+			return fmt.Errorf("replace custom secret failed (%w); rollback of placeholder %q also failed: %v", retryErr, spec.Placeholder, restoreErr)
+		}
+		return fmt.Errorf("replace custom secret failed (previous entry restored): %w", retryErr)
+	}
+	return fmt.Errorf("replace custom secret failed (previous placeholder %q was removed and could not be restored because its value is redacted): %w", spec.Placeholder, retryErr)
+}
+
+func buildCustomSecretArgs(spec CustomSecretSpec) []string {
 	args := append([]string{"secret", "set-custom"}, scopeArgs(spec.Scope)...)
 	for _, host := range spec.Hosts {
 		args = append(args, "--host", host)
@@ -285,8 +347,18 @@ func (c *Client) SetCustomSecret(ctx context.Context, spec CustomSecretSpec) err
 	if spec.Refresh != "" && (spec.Ref != "" || spec.Command != "") {
 		args = append(args, "--refresh", spec.Refresh)
 	}
-	_, err := c.runCLI(ctx, nil, nil, args...)
-	return err
+	return args
+}
+
+func isAlreadyExistsErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "already exists") ||
+		strings.Contains(msg, "duplicate") ||
+		strings.Contains(msg, "conflict") ||
+		strings.Contains(msg, "placeholder already")
 }
 
 // RemoveSecret deletes a service secret in scope ("" global, or a sandbox name).
@@ -294,8 +366,9 @@ func (c *Client) RemoveSecret(ctx context.Context, scope, service string) error 
 	if strings.TrimSpace(service) == "" {
 		return errors.New("service is required")
 	}
-	args := append([]string{"secret", "rm"}, scopeArgs(scope)...)
-	args = append(args, service, "-f")
+	args := []string{"secret", "rm"}
+	args = append(args, scopeArgs(scope)...)
+	args = append(args, "-f", "--", service)
 	_, err := c.runCLI(ctx, nil, nil, args...)
 	return err
 }
@@ -315,9 +388,6 @@ func (c *Client) RemoveCustomSecret(ctx context.Context, scope, placeholder stri
 // ImportSecrets runs `sbx secret import`, streaming output to stream.
 func (c *Client) ImportSecrets(ctx context.Context, service string, all, dryRun, force bool, stream io.Writer) error {
 	args := []string{"secret", "import"}
-	if strings.TrimSpace(service) != "" {
-		args = append(args, service)
-	}
 	if all {
 		args = append(args, "--all")
 	}
@@ -326,6 +396,9 @@ func (c *Client) ImportSecrets(ctx context.Context, service string, all, dryRun,
 	}
 	if force {
 		args = append(args, "--force")
+	}
+	if service = strings.TrimSpace(service); service != "" {
+		args = append(args, "--", service)
 	}
 	_, err := c.runCLI(ctx, nil, stream, args...)
 	return err

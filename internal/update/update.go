@@ -153,18 +153,37 @@ func fetchLatest(ctx context.Context) (release, error) {
 		return release{}, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode >= http.StatusBadRequest {
+	if resp.StatusCode < http.StatusMultipleChoices || resp.StatusCode >= http.StatusBadRequest {
 		return release{}, fmt.Errorf("github returned %s", resp.Status)
 	}
-	const marker = "/releases/tag/"
 	loc := resp.Header.Get("Location")
-	idx := strings.LastIndex(loc, marker)
-	if idx < 0 {
-		return release{}, ErrNoStableRelease
+	if loc == "" {
+		return release{}, errors.New("latest release redirect missing Location header")
 	}
-	tag := strings.Trim(loc[idx+len(marker):], "/")
+	target, err := req.URL.Parse(loc)
+	if err != nil {
+		return release{}, fmt.Errorf("invalid redirect location %q: %w", loc, err)
+	}
+	if strings.EqualFold(req.URL.Scheme, "https") && strings.EqualFold(target.Scheme, "http") {
+		return release{}, fmt.Errorf("refusing redirect downgrade from https to http: %s", target)
+	}
+	if !strings.EqualFold(target.Host, req.URL.Host) {
+		return release{}, fmt.Errorf("unexpected redirect host %q", target.Host)
+	}
+	repoPath := "/" + repoOwner + "/" + repoName
+	tagPrefix := repoPath + "/releases/tag/"
+	if !strings.HasPrefix(target.Path, tagPrefix) {
+		if strings.TrimSuffix(target.Path, "/") == repoPath+"/releases" {
+			return release{}, ErrNoStableRelease
+		}
+		return release{}, fmt.Errorf("unexpected redirect path %q", target.Path)
+	}
+	tag := strings.Trim(strings.TrimPrefix(target.Path, tagPrefix), "/")
 	if tag == "" {
 		return release{}, errors.New("latest release has no tag")
 	}
-	return release{tag: tag, url: base + marker + tag}, nil
+	if strings.Contains(tag, "/") || strings.Contains(tag, "..") || !versionTag.MatchString(tag) {
+		return release{}, fmt.Errorf("invalid release tag %q", tag)
+	}
+	return release{tag: tag, url: base + "/releases/tag/" + tag}, nil
 }

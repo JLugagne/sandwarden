@@ -320,8 +320,9 @@ function DecidedTable({
         </tr>
       </thead>
       <tbody>
-        {entries.map((entry) => {
+            {entries.map((entry) => {
           const synthetic = isSyntheticTrafficEntry(entry);
+          const globalInScopedView = !showSandbox && synthetic && entry.vm_name === "";
           return (
             <TRow key={trafficKey(entry)}>
               <TD className="font-mono text-xs">{entry.host}</TD>
@@ -331,7 +332,17 @@ function DecidedTable({
               <TD className="text-xs text-muted">{synthetic ? "policy" : entry.count_since}</TD>
               <TD className="text-xs text-muted">{synthetic ? "—" : formatTime(entry.last_seen)}</TD>
               <TD className="text-right">
-                <Button size="sm" variant="ghost" disabled={busy} onClick={() => onAction(entry)}>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={busy || globalInScopedView}
+                  title={
+                    globalInScopedView
+                      ? "Global deny rules must be changed on the global Traffic page"
+                      : undefined
+                  }
+                  onClick={() => onAction(entry)}
+                >
                   {actionLabel}
                 </Button>
               </TD>

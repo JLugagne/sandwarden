@@ -18,6 +18,10 @@ func (a *App) Start(ctx context.Context) {
 	a.mu.Lock()
 	a.rootCtx = ctx
 	a.mu.Unlock()
+	go func() {
+		<-ctx.Done()
+		a.notifier.Stop()
+	}()
 	go a.repopulateCatalogs(ctx)
 	go a.watchEvents(ctx)
 	go a.pollBlocked(ctx)
@@ -49,6 +53,8 @@ func (a *App) pollBlocked(ctx context.Context) {
 // seeded), it records the current hosts without notifying, so startup does not
 // replay old blocks regardless of whether pollBlocked or watchEvents runs first.
 func (a *App) checkBlocked(ctx context.Context, seed bool) {
+	a.blockMu.Lock()
+	defer a.blockMu.Unlock()
 	log, err := a.Sbx.PolicyLog(ctx)
 	if err != nil {
 		return
@@ -159,7 +165,10 @@ func eventRetryDelay(failures int) time.Duration {
 // redundant snapshots to every viewer.
 func trafficSignature(log sbx.PolicyLog) string {
 	var b strings.Builder
-	for _, entries := range [][]sbx.LogEntry{log.BlockedHosts, log.AllowedHosts} {
+	for i, entries := range [][]sbx.LogEntry{log.BlockedHosts, log.AllowedHosts} {
+		if i > 0 {
+			b.WriteByte(2)
+		}
 		for _, e := range entries {
 			b.WriteString(e.VMName)
 			b.WriteByte(0)

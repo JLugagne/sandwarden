@@ -117,6 +117,38 @@ func TestAcquireLockHelperProcess(t *testing.T) {
 	fmt.Println("helper: acquired")
 }
 
+func TestAcquireLockResolvesSymlinkedDir(t *testing.T) {
+	realDir := filepath.Join(t.TempDir(), "real")
+	if err := os.MkdirAll(realDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	linkDir := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(realDir, linkDir); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	lock, err := AcquireLock(realDir, time.Second)
+	if err != nil {
+		t.Fatalf("AcquireLock realDir: %v", err)
+	}
+	defer func() { _ = lock.Release() }()
+	// Both paths must share the same in-process lockGate key and contend immediately.
+	if _, err := AcquireLock(linkDir, 0); !errors.Is(err, ErrLocked) {
+		t.Fatalf("AcquireLock via symlink = %v, want ErrLocked", err)
+	}
+	if _, err := lockGateLookup(realDir, linkDir); err != nil {
+		t.Fatalf("lock gate keys differ: %v", err)
+	}
+}
+
+func lockGateLookup(dirA, dirB string) (string, error) {
+	keyA := lockKey(dirA, lockFile)
+	keyB := lockKey(dirB, lockFile)
+	if keyA != keyB {
+		return "", fmt.Errorf("%q != %q", keyA, keyB)
+	}
+	return keyA, nil
+}
+
 func runLockHelper(t *testing.T, dir string) string {
 	t.Helper()
 	cmd := exec.Command(os.Args[0], "-test.run=^TestAcquireLockHelperProcess$")

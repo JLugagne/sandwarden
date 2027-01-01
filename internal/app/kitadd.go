@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"slices"
+	"path/filepath"
 	"strings"
 
 	"github.com/JLugagne/sandwarden/internal/fleet"
@@ -60,23 +60,28 @@ func (a *App) AttachKit(ctx context.Context, name, ref string, kitArgs []string,
 	if err := checkKitArgSecrets(kitArgs); err != nil {
 		return result, err
 	}
-	// `sbx kit add` applies a bare name=value argument to the added kit only,
-	// but a later recreate passes it through `sbx create`, where it would reach
-	// every kit. Scope the persisted form to the attached kit's name.
-	var persistedArgs []string
-	if len(kitArgs) > 0 {
-		persistedArgs = scopeKitArgs(kitArgs, a.kitArgScopeName(ctx, ref))
-	}
 	if err := a.withFleetLock(func() error {
 		s, ok := a.Fleet.SandboxByName(name)
 		if !ok {
 			return fmt.Errorf("no configuration found for sandbox %q", name)
 		}
-		if c := s.App.Create; c != nil && slices.Contains(c.Kits, ref) {
-			return fmt.Errorf("kit %s is already attached to sandbox %s", ref, name)
+		wantKey := kitRefMatchKey(ref)
+		if c := s.App.Create; c != nil {
+			for _, existing := range c.Kits {
+				if kitRefMatchKey(a.resolveKitRef(existing)) == wantKey {
+					return fmt.Errorf("kit %s is already attached to sandbox %s", ref, name)
+				}
+			}
 		}
 		if err := a.checkKitAddFeatures(ctx, kitArgs); err != nil {
 			return err
+		}
+		// `sbx kit add` applies a bare name=value argument to the added kit only,
+		// but a later recreate passes it through `sbx create`, where it would reach
+		// every kit. Scope the persisted form to the attached kit's name.
+		var persistedArgs []string
+		if len(kitArgs) > 0 {
+			persistedArgs = scopeKitArgs(kitArgs, a.kitArgScopeName(ctx, ref))
 		}
 		output, err := a.Sbx.KitAdd(ctx, name, ref, kitArgs, w)
 		result.Output = output
@@ -123,6 +128,14 @@ func (a *App) kitArgScopeName(ctx context.Context, ref string) string {
 		}
 	}
 	return sbxenvKitName(ref)
+}
+
+func kitRefMatchKey(ref string) string {
+	ref = strings.TrimSpace(ref)
+	if strings.HasPrefix(ref, "git+") {
+		return strings.TrimRight(ref, "/")
+	}
+	return filepath.Clean(ref)
 }
 
 // scopeKitArgs rewrites bare name=value arguments to kitName.name=value so a

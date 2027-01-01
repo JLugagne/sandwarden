@@ -362,4 +362,62 @@ describe("sandbox deletion", () => {
       expect(within(tab).getByText("1")).toBeDefined();
     });
   });
+
+  it("resets local state and ignores finished job from previous sandbox when route name changes", async () => {
+    const betaDetail: SandboxDetail = {
+      ...detail,
+      sandbox: { ...detail.sandbox, name: "beta", id: "beta" },
+    };
+    vi.mocked(api.sandbox).mockImplementation(
+      (async (name: string) => (name === "beta" ? betaDetail : detail)) as unknown as typeof api.sandbox,
+    );
+
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={["/sandboxes/alpha"]}>
+          <ToastProvider>
+            <Routes>
+              <Route path="/sandboxes/:name" element={<SandboxDetailPage />} />
+            </Routes>
+            <LinkToBeta />
+          </ToastProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: /Apply/ }));
+    await waitFor(() => expect(api.applySandbox).toHaveBeenCalledWith("alpha", expect.any(String)));
+    const alphaJobId = vi.mocked(api.applySandbox).mock.calls[0][1];
+
+    // Switch route from /sandboxes/alpha -> /sandboxes/beta.
+    fireEvent.click(screen.getByRole("button", { name: "Go beta" }));
+    expect(await screen.findByRole("heading", { name: /beta/ })).toBeDefined();
+    // Apply job panel from alpha must not carry over to beta.
+    expect(screen.queryByText("Waiting for output…")).toBeNull();
+
+    // Finishing alpha's job must not toast for beta.
+    act(() => jobHub.dispatch(alphaJobId, { kind: "done" }));
+    expect(screen.queryByText(/Sandbox alpha applied/)).toBeNull();
+    expect(screen.queryByText(/Sandbox beta applied/)).toBeNull();
+  });
+
+  it("marks apply job as error instead of stuck running when start fails", async () => {
+    vi.mocked(api.applySandbox).mockRejectedValueOnce(new Error("boom"));
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: /Apply/ }));
+    expect(await screen.findByText(/error: boom/)).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+    expect(screen.getAllByText("Apply failed to start")).toHaveLength(1);
+  });
 });
+
+import { Link } from "react-router-dom";
+function LinkToBeta() {
+  return (
+    <Link to="/sandboxes/beta">
+      <button type="button">Go beta</button>
+    </Link>
+  );
+}

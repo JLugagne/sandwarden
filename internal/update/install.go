@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"net/http"
 	"os"
 	"path"
@@ -30,6 +31,13 @@ var versionTag = regexp.MustCompile(`^v[0-9][0-9A-Za-z.+-]*$`)
 
 // maxArchiveSize caps the downloaded release archive.
 const maxArchiveSize = 512 << 20
+
+// maxExtractedSize caps total uncompressed bytes written while extracting an
+// archive. Overridable in tests.
+var maxExtractedSize int64 = 1 << 30
+
+// maxChecksumsSize caps the downloaded checksums.txt file. Overridable in tests.
+var maxChecksumsSize int64 = 1 << 20
 
 // InstallOptions configures Install.
 type InstallOptions struct {
@@ -74,7 +82,27 @@ func Install(ctx context.Context, opts InstallOptions) (InstallResult, error) {
 		return res, nil
 	}
 
-	asset := releaseAsset()
+	// Resolve the AppImage target once so asset selection and installation
+	// agree (and skip AppImage mode when an explicit Executable is given).
+	var (
+		appImage   string
+		isAppImage bool
+		exe        string
+	)
+	if strings.TrimSpace(opts.Executable) == "" {
+		appImage, isAppImage = runningAppImage()
+	}
+	if !isAppImage {
+		var resolveErr error
+		exe, resolveErr = resolveExecutable(opts.Executable)
+		if resolveErr != nil {
+			return res, resolveErr
+		}
+	}
+	asset := "sandwarden_" + goos + "_" + goarch + ".tar.gz"
+	if isAppImage {
+		asset = appImageAsset()
+	}
 	base := downloadBase(tag)
 
 	tmpDir, err := os.MkdirTemp("", "sandwarden-upgrade-*")
@@ -83,7 +111,7 @@ func Install(ctx context.Context, opts InstallOptions) (InstallResult, error) {
 	}
 	defer os.RemoveAll(tmpDir)
 
-	client := &http.Client{Timeout: 5 * time.Minute}
+	client := newDownloadClient()
 
 	archivePath := filepath.Join(tmpDir, asset)
 	sum, err := downloadFile(ctx, client, base+"/"+asset, archivePath, maxArchiveSize)
@@ -105,23 +133,18 @@ func Install(ctx context.Context, opts InstallOptions) (InstallResult, error) {
 
 	// An AppImage is a single read-only file: replace it wholesale instead of
 	// extracting and swapping the executable inside it.
-	if image, ok := runningAppImage(); ok {
-		if err := installBinary(archivePath, image); err != nil {
+	if isAppImage {
+		if err := installBinary(archivePath, appImage); err != nil {
 			return res, err
 		}
-		res.Path = image
+		res.Path = appImage
 		res.Updated = true
-		fmt.Fprintf(log, "sandwarden upgraded from %s to %s (%s)\n", opts.Current, tag, image)
+		fmt.Fprintf(log, "sandwarden upgraded from %s to %s (%s)\n", opts.Current, tag, appImage)
 		return res, nil
 	}
 
 	extractDir := filepath.Join(tmpDir, "extract")
 	if err := extractArchive(archivePath, extractDir); err != nil {
-		return res, err
-	}
-
-	exe, err := resolveExecutable(opts.Executable)
-	if err != nil {
 		return res, err
 	}
 
@@ -186,6 +209,34 @@ func downloadBase(tag string) string {
 	return webBase + "/" + repoOwner + "/" + repoName + "/releases/download/" + tag
 }
 
+func newDownloadClient() *http.Client {
+	return &http.Client{
+		Timeout: 5 * time.Minute,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return errors.New("stopped after 10 redirects")
+			}
+			prev := via[len(via)-1]
+			if strings.EqualFold(prev.URL.Scheme, "https") && strings.EqualFold(req.URL.Scheme, "http") {
+				return fmt.Errorf("refusing redirect downgrade from https to http: %s", req.URL)
+			}
+			if !strings.EqualFold(req.URL.Scheme, "https") && !loopbackHost(req.URL.Hostname()) {
+				return fmt.Errorf("refusing redirect to non-HTTPS URL: %s", req.URL)
+			}
+			return nil
+		},
+	}
+}
+
+func loopbackHost(host string) bool {
+	host = strings.Trim(host, "[]")
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
 // downloadFile fetches url into dest and returns its SHA-256. The body is
 // capped at limit bytes.
 func downloadFile(ctx context.Context, client *http.Client, url, dest string, limit int64) ([]byte, error) {
@@ -238,9 +289,12 @@ func fetchChecksums(ctx context.Context, client *http.Client, url string) (map[s
 		return nil, fmt.Errorf("download %s: %s", url, resp.Status)
 	}
 
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxChecksumsSize+1))
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", url, err)
+	}
+	if int64(len(raw)) > maxChecksumsSize {
+		return nil, fmt.Errorf("download %s: checksums file exceeds the %d byte limit", url, maxChecksumsSize)
 	}
 	entries := map[string]string{}
 	for _, line := range strings.Split(string(raw), "\n") {
@@ -278,6 +332,7 @@ func extractArchive(archivePath, dest string) error {
 	defer gz.Close()
 
 	roots := expectedRoots()
+	remaining := maxExtractedSize
 	tr := tar.NewReader(gz)
 	for {
 		hdr, err := tr.Next()
@@ -306,7 +361,7 @@ func extractArchive(archivePath, dest string) error {
 			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 				return fmt.Errorf("create directory for %s: %w", name, err)
 			}
-			if err := writeEntry(target, tr, os.FileMode(hdr.Mode).Perm()&0o755); err != nil {
+			if err := writeEntry(target, tr, os.FileMode(hdr.Mode).Perm()&0o755, &remaining); err != nil {
 				return err
 			}
 		default:
@@ -335,15 +390,23 @@ func safeName(raw string, roots []string) (string, error) {
 	return "", fmt.Errorf("archive contains an unexpected path %q", raw)
 }
 
-func writeEntry(target string, r io.Reader, mode os.FileMode) error {
+func writeEntry(target string, r io.Reader, mode os.FileMode, remaining *int64) error {
 	out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
 	if err != nil {
 		return fmt.Errorf("create %s: %w", target, err)
 	}
-	if _, err := io.Copy(out, r); err != nil {
-		out.Close()
+	n, err := io.Copy(out, io.LimitReader(r, *remaining+1))
+	if err != nil {
+		_ = out.Close()
+		_ = os.Remove(target)
 		return fmt.Errorf("write %s: %w", target, err)
 	}
+	if n > *remaining {
+		_ = out.Close()
+		_ = os.Remove(target)
+		return fmt.Errorf("archive exceeds maximum extracted size of %d bytes", maxExtractedSize)
+	}
+	*remaining -= n
 	if err := out.Close(); err != nil {
 		return fmt.Errorf("write %s: %w", target, err)
 	}
@@ -447,46 +510,47 @@ func writeError(dir string, err error) error {
 // installBundle swaps the extracted sandwarden.app into the bundle's parent.
 func installBundle(extractDir, bundle string) error {
 	parent := filepath.Dir(bundle)
+	base := filepath.Base(bundle)
 	newApp := filepath.Join(extractDir, "sandwarden.app")
 
-	newPath, err := uniqueSibling(bundle, ".new-")
+	newStage, err := uniqueSibling(bundle, ".new-")
 	if err != nil {
 		return writeError(parent, err)
 	}
+	newPath := filepath.Join(newStage, base)
 	if err := movePath(newApp, newPath); err != nil {
-		_ = os.RemoveAll(newPath)
+		_ = os.RemoveAll(newStage)
 		return writeError(parent, err)
 	}
 
-	oldPath, err := uniqueSibling(bundle, ".old-")
+	oldStage, err := uniqueSibling(bundle, ".old-")
 	if err != nil {
-		_ = os.RemoveAll(newPath)
+		_ = os.RemoveAll(newStage)
 		return writeError(parent, err)
 	}
+	oldPath := filepath.Join(oldStage, base)
 	if err := os.Rename(bundle, oldPath); err != nil {
-		_ = os.RemoveAll(newPath)
+		_ = os.RemoveAll(newStage)
+		_ = os.RemoveAll(oldStage)
 		return writeError(parent, err)
 	}
 	if err := os.Rename(newPath, bundle); err != nil {
-		_ = os.Rename(oldPath, bundle)
-		_ = os.RemoveAll(newPath)
+		_ = os.RemoveAll(newStage)
+		if rbErr := os.Rename(oldPath, bundle); rbErr != nil {
+			return writeError(parent, fmt.Errorf("install bundle: %w (rollback failed; previous bundle remains at %s: %v)", err, oldPath, rbErr))
+		}
+		_ = os.RemoveAll(oldStage)
 		return writeError(parent, err)
 	}
-	_ = os.RemoveAll(oldPath)
+	_ = os.RemoveAll(newStage)
+	_ = os.RemoveAll(oldStage)
 	return nil
 }
 
-// uniqueSibling reserves a unique path next to base with the given infix.
+// uniqueSibling reserves a unique staging directory next to base with the given infix.
 func uniqueSibling(base, infix string) (string, error) {
 	dir := filepath.Dir(base)
-	f, err := os.CreateTemp(dir, filepath.Base(base)+infix+"*")
-	if err != nil {
-		return "", err
-	}
-	name := f.Name()
-	_ = f.Close()
-	_ = os.Remove(name)
-	return name, nil
+	return os.MkdirTemp(dir, filepath.Base(base)+infix+"*")
 }
 
 // movePath renames src to dst, falling back to a recursive copy when the two

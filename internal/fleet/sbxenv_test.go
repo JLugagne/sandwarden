@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/goccy/go-yaml"
 )
 
 func TestBuildSbxenv(t *testing.T) {
@@ -185,5 +187,252 @@ func TestLegacySpecFallbackAndMigrateSandbox(t *testing.T) {
 	}
 	if migrated.Spec.Agent() != "claude" || migrated.Spec.Env()["FOO"] != "bar" || migrated.App.RunArgs != "--verbose" {
 		t.Fatalf("migrated sandbox lost data: spec=%+v app=%+v", migrated.Spec, migrated.App)
+	}
+}
+
+func TestMigrateSandboxKeepsSpecWithLegacyFields(t *testing.T) {
+	dir := t.TempDir()
+	sbDir := filepath.Join(dir, sandboxesDir, "legacy-rich")
+	if err := os.MkdirAll(sbDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	specYAML := strings.Join([]string{
+		`schemaVersion: "2"`,
+		`kind: mixin`,
+		`name: legacy-rich`,
+		`displayName: legacy-rich`,
+		`description: keep me`,
+		`requires:`,
+		`  agent: claude`,
+		`permissions:`,
+		`  network:`,
+		`    deny:`,
+		`      - telemetry.example.com`,
+		``,
+	}, "\n")
+	sidecarYAML := "sandbox: legacy-rich\n"
+	if err := os.WriteFile(filepath.Join(sbDir, specFile), []byte(specYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sbDir, sidecarFile), []byte(sidecarYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	f, err := Open(dir)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	changed, err := f.MigrateSandbox("legacy-rich")
+	if err != nil {
+		t.Fatalf("MigrateSandbox: %v", err)
+	}
+	if !changed {
+		t.Fatal("expected migration to run")
+	}
+	if !fileExists(filepath.Join(sbDir, sbxenvFile)) {
+		t.Fatal("expected sbxenv.yaml")
+	}
+	if !fileExists(filepath.Join(sbDir, specFile)) {
+		t.Fatal("expected spec.yaml to be kept when legacy fields exist")
+	}
+
+	f2, err := Open(dir)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	got, ok := f2.Sandbox("legacy-rich")
+	if !ok {
+		t.Fatal("sandbox lost after migrate")
+	}
+	if got.Spec.Description != "keep me" || len(got.Spec.NetworkDeny()) != 1 {
+		t.Fatalf("legacy spec fields lost: %+v", got.Spec)
+	}
+}
+
+func TestSbxenvAuthoritativeClearsDeletedItems(t *testing.T) {
+	sb := &Sandbox{
+		Slug: "auth-box",
+		Sbxenv: &Sbxenv{
+			SchemaVersion: SbxenvSchemaVersion,
+			Name:          "auth-box",
+			Agent:         "claude",
+		},
+		Spec: NewMixin("auth-box"),
+		App: SandboxApp{
+			Sandbox: "auth-box",
+			Create: &SandboxCreate{
+				Workspaces: []string{"/home/you/src", "/home/you/ro:ro"},
+				Clone:      true,
+				Kits:       []string{"ghcr.io/org/base:1.0"},
+				KitArgs:    []string{"base.channel=stable"},
+				Publish:    []string{"8080:8080", "127.0.0.1:9090:9090"},
+			},
+		},
+	}
+	ApplySbxenvToSandbox(sb)
+	if sb.App.Create.Clone {
+		t.Fatal("clone must be cleared when workspace is removed from sbxenv")
+	}
+	if len(sb.App.Create.Workspaces) != 1 || sb.App.Create.Workspaces[0] != "/home/you/ro:ro" {
+		t.Fatalf("expected only read-only workspace to remain, got %v", sb.App.Create.Workspaces)
+	}
+	if len(sb.App.Create.Kits) != 0 {
+		t.Fatalf("kits must be cleared when absent from sbxenv, got %v", sb.App.Create.Kits)
+	}
+	if len(sb.App.Create.Publish) != 1 || sb.App.Create.Publish[0] != "127.0.0.1:9090:9090" {
+		t.Fatalf("expected only host-IP-bound publish entry to remain, got %v", sb.App.Create.Publish)
+	}
+
+	// Removing the last arg from a kit still present in sbxenv must clear KitArgs.
+	sb2 := &Sandbox{
+		Slug: "arg-box",
+		Sbxenv: &Sbxenv{
+			SchemaVersion: SbxenvSchemaVersion,
+			Name:          "arg-box",
+			Agent:         "claude",
+			Kits:          []any{"ghcr.io/org/base:1.0"},
+		},
+		Spec: NewMixin("arg-box"),
+		App: SandboxApp{
+			Sandbox: "arg-box",
+			Create: &SandboxCreate{
+				Kits:    []string{"ghcr.io/org/base:1.0"},
+				KitArgs: []string{"base.channel=stable"},
+			},
+		},
+	}
+	ApplySbxenvToSandbox(sb2)
+	if len(sb2.App.Create.KitArgs) != 0 {
+		t.Fatalf("deleted kit arg must not be resurrected, got %v", sb2.App.Create.KitArgs)
+	}
+
+	// clone: true without any writable workspace cannot be expressed in sbxenv.yaml
+	// and must survive reload from sandwarden.yaml.
+	sb3 := &Sandbox{
+		Slug: "clone-only-box",
+		Sbxenv: &Sbxenv{
+			SchemaVersion: SbxenvSchemaVersion,
+			Name:          "clone-only-box",
+			Agent:         "claude",
+		},
+		Spec: NewMixin("clone-only-box"),
+		App: SandboxApp{
+			Sandbox: "clone-only-box",
+			Create:  &SandboxCreate{Clone: true},
+		},
+	}
+	ApplySbxenvToSandbox(sb3)
+	if !sb3.App.Create.Clone {
+		t.Fatal("clone-only sidecar setting must be preserved when no writable workspace exists")
+	}
+}
+
+func TestSbxenvKitArgMatchingDottedKitName(t *testing.T) {
+	c := &SandboxCreate{
+		Kits:    []string{"ghcr.io/org/my.tool:1.0"},
+		KitArgs: []string{"my.tool.branch=main", "ghcr.io/org/my.tool:1.0.strict=true"},
+	}
+	var report []string
+	kits := sbxenvKits(c, &report)
+	if len(report) != 0 {
+		t.Fatalf("unexpected report: %v", report)
+	}
+	entry, ok := kits[0].(SbxenvKitEntry)
+	if !ok {
+		t.Fatalf("expected SbxenvKitEntry, got %T", kits[0])
+	}
+	if len(entry.Args) != 2 {
+		t.Fatalf("expected 2 args, got %+v", entry.Args)
+	}
+	if entry.Args[0].Key != "branch" || entry.Args[0].Value != "main" {
+		t.Fatalf("unexpected arg[0]: %+v", entry.Args[0])
+	}
+	if entry.Args[1].Key != "strict" || entry.Args[1].Value != "true" {
+		t.Fatalf("unexpected arg[1]: %+v", entry.Args[1])
+	}
+}
+
+func TestSbxenvNilScalarBecomesEmptyString(t *testing.T) {
+	sb := &Sandbox{
+		Slug: "nil-box",
+		Sbxenv: &Sbxenv{
+			SchemaVersion: SbxenvSchemaVersion,
+			Name:          "nil-box",
+			Agent:         "claude",
+			Env:           yaml.MapSlice{{Key: "EMPTY", Value: nil}},
+			Kits: []any{
+				yaml.MapSlice{
+					{Key: "source", Value: nil},
+					{Key: "args", Value: yaml.MapSlice{{Key: "opt", Value: nil}}},
+				},
+				SbxenvKitEntry{
+					Source: "base",
+					Args:   yaml.MapSlice{{Key: "flag", Value: nil}},
+				},
+			},
+		},
+		Spec: NewMixin("nil-box"),
+		App:  SandboxApp{Sandbox: "nil-box"},
+	}
+	ApplySbxenvToSandbox(sb)
+	if got := sb.Spec.Env()["EMPTY"]; got != "" {
+		t.Fatalf("nil env value = %q, want empty string", got)
+	}
+	if len(sb.App.Create.Kits) != 1 || sb.App.Create.Kits[0] != "base" {
+		t.Fatalf("nil kit source should be skipped, got %v", sb.App.Create.Kits)
+	}
+	if len(sb.App.Create.KitArgs) != 1 || sb.App.Create.KitArgs[0] != "base.flag=" {
+		t.Fatalf("nil kit arg value = %v, want [base.flag=]", sb.App.Create.KitArgs)
+	}
+}
+
+func TestSbxenvSplitWorkspaceWindowsDrive(t *testing.T) {
+	cases := []struct {
+		in     string
+		path   string
+		target string
+		ro     bool
+	}{
+		{`C:\src`, `C:\src`, "", false},
+		{`C:\src:/workspace`, `C:\src`, "/workspace", false},
+		{`C:\src:/workspace:ro`, `C:\src`, "/workspace", true},
+		{`C:/src:/workspace`, `C:/src`, "/workspace", false},
+		{`C:/src`, `C:/src`, "", false},
+		{`c:\src:ro`, `c:\src`, "", true},
+		{`/home/u/src:/workspace:ro`, `/home/u/src`, "/workspace", true},
+		{`~:/workspace`, `~`, "/workspace", false},
+	}
+	for _, tc := range cases {
+		p, tgt, ro := sbxenvSplitWorkspace(tc.in)
+		if p != tc.path || tgt != tc.target || ro != tc.ro {
+			t.Errorf("sbxenvSplitWorkspace(%q) = (%q, %q, %v), want (%q, %q, %v)",
+				tc.in, p, tgt, ro, tc.path, tc.target, tc.ro)
+		}
+	}
+}
+
+func TestSbxenvCloneDeepCopiesNestedMapsAndSlices(t *testing.T) {
+	innerMap := map[string]any{"a": "orig"}
+	innerSlice := []any{innerMap}
+	env := &Sbxenv{
+		SchemaVersion: SbxenvSchemaVersion,
+		Name:          "box",
+		Agent:         "claude",
+		Kits: []any{
+			map[string]any{"source": "k", "args": map[string]any{"nested": innerSlice}},
+		},
+		Env: yaml.MapSlice{{Key: "K", Value: map[string]any{"x": "orig"}}},
+	}
+	cp := env.Clone()
+	innerMap["a"] = "mutated"
+	env.Env[0].Value.(map[string]any)["x"] = "mutated"
+
+	gotKit := cp.Kits[0].(map[string]any)["args"].(map[string]any)["nested"].([]any)[0].(map[string]any)["a"]
+	if gotKit != "orig" {
+		t.Fatalf("Sbxenv.Clone aliased nested kit args: %v", gotKit)
+	}
+	gotEnv := cp.Env[0].Value.(map[string]any)["x"]
+	if gotEnv != "orig" {
+		t.Fatalf("Sbxenv.Clone aliased nested env map: %v", gotEnv)
 	}
 }

@@ -28,6 +28,10 @@ export const queryKeys = {
   sbxCompatibility: ["sbx-compatibility"] as const,
 };
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 /**
  * applyEvent folds one realtime envelope into the query cache:
  *   - snapshot topics replace their query data directly
@@ -54,23 +58,32 @@ export function applyEvent(client: QueryClient, event: EventEnvelope): void {
 
   if (topic.startsWith("sandbox:")) {
     const name = topic.slice("sandbox:".length);
-    if (name) client.setQueryData(queryKeys.sandbox(name), data);
+    if (name && isRecord(data)) client.setQueryData(queryKeys.sandbox(name), data);
     return;
   }
 
   switch (topic) {
     case "profiles":
+      if (!Array.isArray(data)) return;
       client.setQueryData(queryKeys.profiles, data);
       return;
     case "secrets":
+      if (!isRecord(data)) return;
       client.setQueryData(queryKeys.secrets, data);
       return;
     case "traffic":
+      if (!isRecord(data)) return;
       client.setQueryData(queryKeys.traffic, data);
       return;
     case "policy-rules":
+      if (!Array.isArray(data)) return;
       client.setQueryData(queryKeys.policyRules, data);
       client.invalidateQueries({ queryKey: ["sandbox-policy"] });
+      return;
+    case "kits":
+      if (!Array.isArray(data)) return;
+      client.setQueryData(queryKeys.kitStores, data);
+      client.invalidateQueries({ queryKey: queryKeys.kitItems });
       return;
     case "caches":
       if (!Array.isArray(data)) return;

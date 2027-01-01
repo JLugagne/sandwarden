@@ -100,21 +100,42 @@ func (a *App) UpdateCache(ctx context.Context, slug string, input CacheInput) (f
 		if err := a.Fleet.SaveCache(c); err != nil {
 			return err
 		}
+		var errs []error
+		var affected []string
 		for _, s := range a.sandboxesWithCache(slug) {
-			if pathChanged(previous, c.App) {
+			affected = append(affected, s.Name())
+			switch {
+			case previous.IsEnabled() && !c.App.IsEnabled():
+				if _, uerrs := a.unmountStaleCaches(ctx, s.Name(), []fleet.Cache{{Slug: slug, App: previous}}); len(uerrs) > 0 {
+					for _, msg := range uerrs {
+						errs = append(errs, fmt.Errorf("%s: %s", s.Name(), msg))
+					}
+				}
+			case previous.IsEnabled() && pathChanged(previous, c.App):
 				if info, err := a.Sbx.InspectSandbox(ctx, s.Name()); err == nil && info.Running() {
-					_ = a.Sbx.UnmountFolderAt(ctx, s.Name(), previous.HostPath, previous.EffectiveTarget())
+					if err := a.Sbx.UnmountFolderAt(ctx, s.Name(), previous.HostPath, previous.EffectiveTarget()); err != nil {
+						errs = append(errs, fmt.Errorf("%s: %w", s.Name(), err))
+					} else {
+						a.Notify(TopicSandbox(s.Name()))
+					}
 				}
 			}
-			a.ReapplyCaches(ctx, s.Name())
+			if _, rerrs := a.ReapplyCaches(ctx, s.Name()); len(rerrs) > 0 {
+				for _, msg := range rerrs {
+					errs = append(errs, fmt.Errorf("%s: %s", s.Name(), msg))
+				}
+			}
 		}
 		updated = *c
-		return nil
+		for _, name := range affected {
+			a.Notify(TopicSandbox(name))
+		}
+		return errors.Join(errs...)
 	})
-	if err != nil {
-		return fleet.Cache{}, err
-	}
 	a.Notify(TopicCaches)
+	if err != nil {
+		return updated, err
+	}
 	return updated, nil
 }
 
@@ -125,22 +146,45 @@ func (a *App) DeleteCache(ctx context.Context, slug string) error {
 		if !ok {
 			return store.ErrNotFound
 		}
-		for _, s := range a.sandboxesWithCache(slug) {
+		affected := a.sandboxesWithCache(slug)
+		profilesChanged := false
+		for _, p := range a.Fleet.Profiles() {
+			if !slices.Contains(p.App.Caches, slug) {
+				continue
+			}
+			p.App.Caches = removeString(p.App.Caches, slug)
+			if err := a.Fleet.SaveProfile(p); err != nil {
+				return err
+			}
+			profilesChanged = true
+		}
+		for _, s := range affected {
 			if info, err := a.Sbx.InspectSandbox(ctx, s.Name()); err == nil && info.Running() {
-				if mounts, err := a.Sbx.Mounts(ctx, s.Name()); err == nil && mountPresent(mounts, c.App.HostPath, c.App.TargetPath) {
-					_ = a.Sbx.UnmountFolderAt(ctx, s.Name(), c.App.HostPath, c.App.TargetPath)
+				if mounts, err := a.Sbx.Mounts(ctx, s.Name()); err == nil && cacheMounted(mounts, *c) {
+					_ = a.Sbx.UnmountFolderAt(ctx, s.Name(), c.App.HostPath, c.App.EffectiveTarget())
 				}
 			}
 			s.App.Caches = removeString(s.App.Caches, slug)
 			if s.App.OptOuts != nil {
 				s.App.OptOuts.Caches = removeString(s.App.OptOuts.Caches, slug)
+				if len(s.App.OptOuts.Mounts) == 0 && len(s.App.OptOuts.Caches) == 0 {
+					s.App.OptOuts = nil
+				}
 			}
-			_ = a.Fleet.SaveSandbox(s)
+			if err := a.Fleet.SaveSandbox(s); err != nil {
+				return err
+			}
 		}
 		if err := a.Fleet.DeleteCache(slug); err != nil {
 			return err
 		}
 		a.Notify(TopicCaches)
+		if profilesChanged {
+			a.Notify(TopicProfiles)
+		}
+		for _, s := range affected {
+			a.Notify(TopicSandbox(s.Name()))
+		}
 		return nil
 	})
 }
@@ -166,18 +210,31 @@ func (a *App) AssignCache(ctx context.Context, name, cacheSlug string) error {
 		if err := a.Fleet.SaveSandbox(s); err != nil {
 			return err
 		}
-		if info, err := a.Sbx.InspectSandbox(ctx, name); err == nil && info.Running() {
-			if err := a.mountCache(ctx, name, *c); err != nil {
-				return err
-			}
-		}
 		a.Notify(TopicCaches)
 		a.Notify(TopicSandbox(name))
+		if c.App.IsEnabled() {
+			if info, err := a.Sbx.InspectSandbox(ctx, name); err == nil && info.Running() {
+				live, err := a.Sbx.Mounts(ctx, name)
+				if err != nil {
+					return err
+				}
+				current, err := a.releaseDriftedMount(ctx, name, live, c.App.HostPath, c.App.EffectiveTarget(), c.App.ReadOnly)
+				if err != nil {
+					return err
+				}
+				if !current {
+					if err := a.mountCache(ctx, name, *c); err != nil {
+						return err
+					}
+				}
+			}
+		}
 		return nil
 	})
 }
 
-// UnassignCache revokes a direct cache attachment and unmounts it.
+// UnassignCache revokes a direct cache attachment and unmounts it if no longer
+// desired by a profile.
 func (a *App) UnassignCache(ctx context.Context, name, cacheSlug string) error {
 	return a.withFleetLock(func() error {
 		s, err := a.ensureSandboxConfig(ctx, name)
@@ -192,15 +249,21 @@ func (a *App) UnassignCache(ctx context.Context, name, cacheSlug string) error {
 		if err := a.Fleet.SaveSandbox(s); err != nil {
 			return err
 		}
-		if info, err := a.Sbx.InspectSandbox(ctx, name); err == nil && info.Running() {
-			if mounts, err := a.Sbx.Mounts(ctx, name); err == nil && mountPresent(mounts, c.App.HostPath, c.App.TargetPath) {
-				if err := a.Sbx.UnmountFolderAt(ctx, name, c.App.HostPath, c.App.TargetPath); err != nil {
-					return err
+		a.Notify(TopicCaches)
+		a.Notify(TopicSandbox(name))
+		desired, err := a.desiredCaches(ctx, name)
+		if err != nil {
+			return err
+		}
+		if !cacheInList(desired, cacheSlug) {
+			if info, err := a.Sbx.InspectSandbox(ctx, name); err == nil && info.Running() {
+				if mounts, err := a.Sbx.Mounts(ctx, name); err == nil && cacheMounted(mounts, *c) {
+					if err := a.Sbx.UnmountFolderAt(ctx, name, c.App.HostPath, c.App.EffectiveTarget()); err != nil {
+						return err
+					}
 				}
 			}
 		}
-		a.Notify(TopicCaches)
-		a.Notify(TopicSandbox(name))
 		return nil
 	})
 }
@@ -210,6 +273,10 @@ func (a *App) UnassignCache(ctx context.Context, name, cacheSlug string) error {
 // fleet and the daemon only: callers hold the fleet lock when it is part of a
 // mutation, and read-only callers take no lock.
 func (a *App) ReapplyCaches(ctx context.Context, name string) (int, []string) {
+	info, err := a.Sbx.InspectSandbox(ctx, name)
+	if err != nil || !info.Running() {
+		return 0, nil
+	}
 	caches, err := a.desiredCaches(ctx, name)
 	if err != nil {
 		return 0, []string{err.Error()}
@@ -331,7 +398,7 @@ func (a *App) attachAutoCaches(ctx context.Context, name string, w io.Writer) {
 }
 
 // sandboxesWithCache lists every sandbox referencing a cache, directly or
-// through a profile.
+// through a profile (including global profiles).
 func (a *App) sandboxesWithCache(cacheSlug string) []*fleet.Sandbox {
 	out := []*fleet.Sandbox{}
 	for _, s := range a.Fleet.Sandboxes() {
@@ -339,14 +406,83 @@ func (a *App) sandboxesWithCache(cacheSlug string) []*fleet.Sandbox {
 			out = append(out, s)
 			continue
 		}
-		for _, slug := range s.App.Profiles {
-			if p, ok := a.Fleet.Profile(slug); ok && slices.Contains(p.App.Caches, cacheSlug) {
+		for _, p := range a.profilesForSandbox(s) {
+			if slices.Contains(p.App.Caches, cacheSlug) {
 				out = append(out, s)
 				break
 			}
 		}
 	}
 	return out
+}
+
+// unmountStaleCaches detaches caches that are no longer desired by a running
+// sandbox (leaving alone caches still provided by direct attachment, another
+// profile, or another enabled cache sharing the same host/target binding).
+func (a *App) unmountStaleCaches(ctx context.Context, name string, stale []fleet.Cache) (int, []string) {
+	if len(stale) == 0 {
+		return 0, nil
+	}
+	info, err := a.Sbx.InspectSandbox(ctx, name)
+	if err != nil || !info.Running() {
+		return 0, nil
+	}
+	desired, err := a.desiredCaches(ctx, name)
+	if err != nil {
+		return 0, []string{err.Error()}
+	}
+	mounts, err := a.Sbx.Mounts(ctx, name)
+	if err != nil {
+		return 0, []string{err.Error()}
+	}
+	removed := 0
+	var errs []string
+	for _, c := range stale {
+		if cacheInList(desired, c.Slug) || cachePathDesired(desired, c) || !cacheMounted(mounts, c) {
+			continue
+		}
+		if err := a.Sbx.UnmountFolderAt(ctx, name, c.App.HostPath, c.App.EffectiveTarget()); err != nil {
+			errs = append(errs, fmt.Sprintf("%s: %v", c.App.Name, err))
+			continue
+		}
+		removed++
+	}
+	if removed > 0 {
+		a.Notify(TopicSandbox(name))
+	}
+	return removed, errs
+}
+
+func (a *App) cachesBySlug(slugs []string) []fleet.Cache {
+	if len(slugs) == 0 {
+		return nil
+	}
+	out := make([]fleet.Cache, 0, len(slugs))
+	for _, slug := range slugs {
+		if c, ok := a.Fleet.Cache(slug); ok {
+			out = append(out, *c)
+		}
+	}
+	return out
+}
+
+func cacheInList(caches []fleet.Cache, slug string) bool {
+	for _, c := range caches {
+		if c.Slug == slug {
+			return true
+		}
+	}
+	return false
+}
+
+func cachePathDesired(caches []fleet.Cache, target fleet.Cache) bool {
+	wantTarget := target.App.EffectiveTarget()
+	for _, c := range caches {
+		if c.App.HostPath == target.App.HostPath && c.App.EffectiveTarget() == wantTarget {
+			return true
+		}
+	}
+	return false
 }
 
 func cacheMounted(mounts []sbx.MountInfo, c fleet.Cache) bool {

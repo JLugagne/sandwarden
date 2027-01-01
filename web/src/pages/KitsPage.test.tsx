@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "@/components/Toaster";
@@ -72,11 +72,11 @@ vi.mock("@/api/client", () => ({
   },
 }));
 
-function renderPage() {
+function renderPage(entry = "/kits") {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={queryClient}>
-      <MemoryRouter initialEntries={["/kits"]}>
+      <MemoryRouter initialEntries={[entry]}>
         <ToastProvider>
           <KitsPage />
         </ToastProvider>
@@ -125,5 +125,36 @@ describe("kits page", () => {
 
     expect(await screen.findByText("Kit is valid")).toBeDefined();
     expect(vi.mocked(api.validateKit)).toHaveBeenCalledWith("sbx-kits-contrib", "code-server");
+  });
+
+  it("formats small template sizes with formatBytes instead of 0 MB", async () => {
+    const { api } = await import("@/api/client");
+    vi.mocked(api.templates).mockResolvedValueOnce([
+      {
+        id: "small1",
+        repository: "local/small",
+        tag: "v1",
+        flavor: "",
+        created_at: "2026-09-15T22:07:00Z",
+        size: 2048,
+      },
+    ]);
+    renderPage();
+
+    expect(await screen.findByText("2.0 KiB")).toBeDefined();
+    expect(screen.queryByText("0 MB")).toBeNull();
+  });
+
+  it("clears a missing pendingItem deep link once items finish fetching so later refetches do not pop open a modal", async () => {
+    const { api } = await import("@/api/client");
+    vi.mocked(api.kitItems).mockResolvedValueOnce([]);
+    renderPage("/kits?store=sbx-kits-contrib&item=code-server");
+
+    await waitFor(() => expect(api.kitItems).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    // Refreshing the store brings the item back; the cleared deep link must not auto-open it.
+    fireEvent.click(await screen.findByRole("button", { name: "Refresh" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 });

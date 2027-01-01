@@ -145,3 +145,36 @@ func TestMountsAcceptsSchemaVariants(t *testing.T) {
 		t.Fatalf("unexpected mount: %+v", mounts[0])
 	}
 }
+
+func TestMkdirAllUsesDoubleDash(t *testing.T) {
+	logPath := newStubSbx(t, "")
+	if err := New("/nonexistent.sock").MkdirAll(context.Background(), "box", "-p"); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	calls := stubCalls(t, logPath)
+	if len(calls) != 1 || calls[0] != "exec box mkdir -p -- -p" {
+		t.Fatalf("calls = %v, want [exec box mkdir -p -- -p]", calls)
+	}
+}
+
+func TestMountAndUnmountRejectColon(t *testing.T) {
+	logPath := newStubSbx(t, "")
+	client := New("/nonexistent.sock")
+	ctx := context.Background()
+
+	if err := client.MountFolderAt(ctx, "box", "/a:b", "", false); err == nil {
+		t.Fatal("expected MountFolderAt to reject ':' in hostPath")
+	}
+	if err := client.MountFolderAt(ctx, "box", "/a", "/b:ro", false); err == nil {
+		t.Fatal("expected MountFolderAt to reject ':' in target")
+	}
+	if err := client.UnmountFolderAt(ctx, "box", "/a:b", ""); err == nil {
+		t.Fatal("expected UnmountFolderAt to reject ':' in hostPath")
+	}
+	if err := client.UnmountFolderAt(ctx, "box", "/a", "/b:c"); err == nil {
+		t.Fatal("expected UnmountFolderAt to reject ':' in target")
+	}
+	if calls := stubCalls(t, logPath); len(calls) != 0 {
+		t.Fatalf("CLI must not be invoked on invalid mount paths, got %v", calls)
+	}
+}

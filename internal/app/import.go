@@ -72,6 +72,18 @@ func (a *App) ImportSandboxes(ctx context.Context, names []string) (ImportReport
 		for _, s := range sandboxes {
 			order = append(order, s.Name)
 		}
+	} else {
+		seen := make(map[string]bool, len(order))
+		deduped := make([]string, 0, len(order))
+		for _, name := range order {
+			trimmed := strings.TrimSpace(name)
+			if seen[trimmed] {
+				continue
+			}
+			seen[trimmed] = true
+			deduped = append(deduped, trimmed)
+		}
+		order = deduped
 	}
 	report := ImportReport{Results: make([]ImportResult, 0, len(order))}
 	if len(order) == 0 {

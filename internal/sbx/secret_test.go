@@ -90,7 +90,7 @@ func TestSetServiceSecretPipesValueOnStdin(t *testing.T) {
 	}
 
 	call := lastCall(t, logPath)
-	if call != "secret set github" {
+	if call != "secret set -- github" {
 		t.Fatalf("unexpected argv: %q", call)
 	}
 	if strings.Contains(call, "s3cr3t-token") {
@@ -119,7 +119,7 @@ func TestSetServiceSecretRefUsesFlagNoStdin(t *testing.T) {
 	}
 
 	call := lastCall(t, logPath)
-	want := "secret set anthropic --sandbox box --ref op://Private/Anthropic/api-key --refresh 30m"
+	want := "secret set --sandbox box --ref op://Private/Anthropic/api-key --refresh 30m -- anthropic"
 	if call != want {
 		t.Fatalf("want %q, got %q", want, call)
 	}
@@ -178,7 +178,7 @@ func TestRemoveSecretArgs(t *testing.T) {
 	if err := New("/nonexistent.sock").RemoveSecret(context.Background(), "box", "github"); err != nil {
 		t.Fatalf("remove: %v", err)
 	}
-	if got := lastCall(t, logPath); got != "secret rm --sandbox box github -f" {
+	if got := lastCall(t, logPath); got != "secret rm --sandbox box -f -- github" {
 		t.Fatalf("unexpected argv: %q", got)
 	}
 }
@@ -221,5 +221,161 @@ func TestRemoveRegistrySecretScopes(t *testing.T) {
 	}
 	if got := lastCall(t, logPath); got != "secret rm --registry ghcr.io --sandbox box -f" {
 		t.Fatalf("unexpected scoped argv: %q", got)
+	}
+}
+
+func TestSetServiceSecretRejectsNewline(t *testing.T) {
+	logPath, _ := newSecretStub(t, `{"secrets":[],"custom_secrets":[]}`)
+	client := New("/nonexistent.sock")
+	for _, val := range []string{"a\nb", "a\rb"} {
+		if err := client.SetServiceSecret(context.Background(), ServiceSecretSpec{Service: "github", Value: val}); err == nil {
+			t.Fatalf("expected error for newline value %q", val)
+		}
+	}
+	if calls := stubCalls(t, logPath); len(calls) != 0 {
+		t.Fatalf("CLI must not run for invalid secret value, got %v", calls)
+	}
+}
+
+func TestSetRegistrySecretRejectsNewline(t *testing.T) {
+	logPath, _ := newSecretStub(t, `{"secrets":[],"custom_secrets":[]}`)
+	client := New("/nonexistent.sock")
+	for _, pw := range []string{"a\nb", "a\rb"} {
+		if err := client.SetRegistrySecret(context.Background(), RegistrySecretSpec{Host: "ghcr.io", Password: pw}); err == nil {
+			t.Fatalf("expected error for newline password %q", pw)
+		}
+	}
+	if calls := stubCalls(t, logPath); len(calls) != 0 {
+		t.Fatalf("CLI must not run for invalid password, got %v", calls)
+	}
+}
+
+func TestCheckNotStoredNormalizesScopeAndName(t *testing.T) {
+	newSecretStub(t, secretListFixture)
+	client := New("/nonexistent.sock")
+	// Fixture has scope="global", name="github" -> normalized scope is "".
+	if err := client.checkNotStored(context.Background(), "global", "service", " github ", false); err == nil {
+		t.Fatal("expected duplicate error for normalized scope and trimmed name")
+	}
+}
+
+func newCustomSecretTestStub(t *testing.T, scriptBody string) string {
+	t.Helper()
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "args.log")
+	stateDir := filepath.Join(dir, "state")
+	if err := os.MkdirAll(stateDir, 0o755); err != nil {
+		t.Fatalf("mkdir state: %v", err)
+	}
+	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$SBX_STUB_LOG\"\n" + scriptBody + "\n"
+	bin := filepath.Join(dir, "sbx")
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatalf("write stub: %v", err)
+	}
+	t.Setenv(envBinary, bin)
+	t.Setenv("SBX_STUB_LOG", logPath)
+	t.Setenv("SBX_STUB_STATE", stateDir)
+	return logPath
+}
+
+func TestSetCustomSecretOverwriteDoesNotDeleteOnOtherFailure(t *testing.T) {
+	logPath := newCustomSecretTestStub(t, `
+if [ "$1" = "secret" ] && [ "$2" = "set-custom" ]; then
+  echo "invalid host pattern" >&2
+  exit 1
+fi
+echo '{"secrets":[],"custom_secrets":[]}'
+`)
+	err := New("/nonexistent.sock").SetCustomSecret(context.Background(), CustomSecretSpec{
+		Hosts:       []string{"bad host"},
+		Env:         "API_KEY",
+		Placeholder: "ph-1",
+		Value:       "new-val",
+		Overwrite:   true,
+	})
+	if err == nil {
+		t.Fatal("expected set-custom error")
+	}
+	for _, call := range stubCalls(t, logPath) {
+		if strings.HasPrefix(call, "secret rm") {
+			t.Fatalf("must not delete existing secret when set-custom fails without conflict: %v", stubCalls(t, logPath))
+		}
+	}
+}
+
+func TestSetCustomSecretOverwriteRetriesOnAlreadyExists(t *testing.T) {
+	logPath := newCustomSecretTestStub(t, `
+if [ "$1" = "secret" ] && [ "$2" = "ls" ]; then
+  echo '{"secrets":[],"custom_secrets":[{"scope":"global","targets":["api.example.com"],"env":"API_KEY","placeholder":"ph-1","secret":"*****"}]}'
+  exit 0
+fi
+if [ "$1" = "secret" ] && [ "$2" = "set-custom" ]; then
+  if [ ! -f "$SBX_STUB_STATE/removed" ]; then
+    echo "secret with placeholder ph-1 already exists" >&2
+    exit 1
+  fi
+  exit 0
+fi
+if [ "$1" = "secret" ] && [ "$2" = "rm" ]; then
+  touch "$SBX_STUB_STATE/removed"
+  exit 0
+fi
+exit 0
+`)
+	err := New("/nonexistent.sock").SetCustomSecret(context.Background(), CustomSecretSpec{
+		Hosts:       []string{"api.example.com"},
+		Env:         "API_KEY",
+		Placeholder: "ph-1",
+		Value:       "new-val",
+		Overwrite:   true,
+	})
+	if err != nil {
+		t.Fatalf("expected overwrite retry to succeed, got %v (calls: %v)", err, stubCalls(t, logPath))
+	}
+}
+
+func TestSetCustomSecretOverwriteRestoresCommandSecretOnRetryFailure(t *testing.T) {
+	logPath := newCustomSecretTestStub(t, `
+if [ "$1" = "secret" ] && [ "$2" = "ls" ]; then
+  echo '{"secrets":[],"custom_secrets":[{"scope":"box","targets":["cmd.test"],"env":"X","placeholder":"ph-2","kind":"command","source":"echo old","refresh":"30m0s"}]}'
+  exit 0
+fi
+if [ "$1" = "secret" ] && [ "$2" = "set-custom" ]; then
+  if [ ! -f "$SBX_STUB_STATE/removed" ]; then
+    echo "already exists" >&2
+    exit 1
+  fi
+  if echo "$*" | grep -q "echo old"; then
+    exit 0
+  fi
+  echo "invalid new command" >&2
+  exit 1
+fi
+if [ "$1" = "secret" ] && [ "$2" = "rm" ]; then
+  touch "$SBX_STUB_STATE/removed"
+  exit 0
+fi
+exit 0
+`)
+	err := New("/nonexistent.sock").SetCustomSecret(context.Background(), CustomSecretSpec{
+		Scope:       "box",
+		Hosts:       []string{"cmd.test"},
+		Env:         "X",
+		Placeholder: "ph-2",
+		Command:     "echo bad",
+		Overwrite:   true,
+	})
+	if err == nil {
+		t.Fatal("expected error from failed replacement")
+	}
+	calls := stubCalls(t, logPath)
+	foundRestore := false
+	for _, call := range calls {
+		if strings.HasPrefix(call, "secret set-custom") && strings.Contains(call, "--command echo old") {
+			foundRestore = true
+		}
+	}
+	if !foundRestore {
+		t.Fatalf("expected previous command secret to be restored, got calls: %v", calls)
 	}
 }

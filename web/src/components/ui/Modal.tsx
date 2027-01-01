@@ -1,7 +1,19 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { cn } from "@/lib/cn";
 import { IconX } from "@/components/ui/Icons";
+
+interface OpenModalEntry {
+  close: () => void;
+}
+
+const modalStack: OpenModalEntry[] = [];
+let previousBodyOverflow = "";
+
+function onDocumentKeyDown(event: KeyboardEvent) {
+  if (event.key !== "Escape" || modalStack.length === 0) return;
+  modalStack[modalStack.length - 1].close();
+}
 
 export function Modal({
   open,
@@ -20,18 +32,27 @@ export function Modal({
   children: React.ReactNode;
   footer?: React.ReactNode;
 }) {
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
   useEffect(() => {
     if (!open) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
-    };
-    document.addEventListener("keydown", onKey);
-    document.body.style.overflow = "hidden";
+    const entry: OpenModalEntry = { close: () => onCloseRef.current() };
+    if (modalStack.length === 0) {
+      previousBodyOverflow = document.body.style.overflow;
+      document.body.style.overflow = "hidden";
+      document.addEventListener("keydown", onDocumentKeyDown);
+    }
+    modalStack.push(entry);
     return () => {
-      document.removeEventListener("keydown", onKey);
-      document.body.style.overflow = "";
+      const index = modalStack.indexOf(entry);
+      if (index !== -1) modalStack.splice(index, 1);
+      if (modalStack.length === 0) {
+        document.removeEventListener("keydown", onDocumentKeyDown);
+        document.body.style.overflow = previousBodyOverflow;
+      }
     };
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) return null;
 

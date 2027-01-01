@@ -78,15 +78,19 @@ func (a *App) AddProfileMount(ctx context.Context, profileSlug, hostPath, target
 // RemoveProfileMount drops a mount from a profile, detaches it from the
 // sandboxes that had it attached, and forgets its opt-outs.
 func (a *App) RemoveProfileMount(ctx context.Context, profileSlug, hostPath, targetPath string) error {
+	hostPath = fleet.ExpandHome(hostPath)
+	targetPath = strings.TrimSpace(targetPath)
 	return a.withFleetLock(func() error {
 		p, ok := a.Fleet.Profile(profileSlug)
 		if !ok {
 			return fmt.Errorf("profile %q not found", profileSlug)
 		}
 		removed := fleet.MountRef{HostPath: hostPath, TargetPath: targetPath}
+		removedKey := removed.Key()
+		normKey := fleet.MountRef{HostPath: hostPath, TargetPath: mountTarget(hostPath, targetPath)}.Key()
 		kept := p.App.Mounts[:0]
 		for _, m := range p.App.Mounts {
-			if m.Key() == removed.Key() {
+			if m.Key() == removedKey || (m.HostPath == hostPath && mountTarget(m.HostPath, m.TargetPath) == mountTarget(hostPath, targetPath)) {
 				continue
 			}
 			kept = append(kept, m)
@@ -95,13 +99,39 @@ func (a *App) RemoveProfileMount(ctx context.Context, profileSlug, hostPath, tar
 		if err := a.Fleet.SaveProfile(p); err != nil {
 			return err
 		}
+		changedSandboxes := false
 		for _, s := range a.sandboxesReferencingProfile(profileSlug) {
+			optOutChanged := false
+			if s.App.OptOuts != nil {
+				keptOpt := make([]string, 0, len(s.App.OptOuts.Mounts))
+				for _, k := range s.App.OptOuts.Mounts {
+					if k == removedKey || k == normKey {
+						optOutChanged = true
+						continue
+					}
+					keptOpt = append(keptOpt, k)
+				}
+				if optOutChanged {
+					s.App.OptOuts.Mounts = keptOpt
+					if len(s.App.OptOuts.Mounts) == 0 && len(s.App.OptOuts.Caches) == 0 {
+						s.App.OptOuts = nil
+					}
+					if err := a.Fleet.SaveSandbox(s); err != nil {
+						return err
+					}
+				}
+			}
 			stale := []fleet.MountRef{removed}
-			if _, errs := a.syncProfileMounts(ctx, s.Name(), stale); len(errs) > 0 {
+			applied, errs := a.syncProfileMounts(ctx, s.Name(), stale)
+			if optOutChanged || applied > 0 || len(errs) > 0 {
 				a.Notify(TopicSandbox(s.Name()))
+				changedSandboxes = true
 			}
 		}
 		a.Notify(TopicProfiles)
+		if changedSandboxes {
+			a.Notify(TopicSandboxes)
+		}
 		return nil
 	})
 }
@@ -138,6 +168,7 @@ func (a *App) RemoveProfileCache(ctx context.Context, profileSlug, cacheSlug str
 		if !ok {
 			return fmt.Errorf("profile %q not found", profileSlug)
 		}
+		c, hasCache := a.Fleet.Cache(cacheSlug)
 		kept := p.App.Caches[:0]
 		for _, slug := range p.App.Caches {
 			if slug == cacheSlug {
@@ -149,41 +180,63 @@ func (a *App) RemoveProfileCache(ctx context.Context, profileSlug, cacheSlug str
 		if err := a.Fleet.SaveProfile(p); err != nil {
 			return err
 		}
-		a.reapplyProfileToSandboxes(ctx, p.Slug)
+		for _, s := range a.sandboxesReferencingProfile(profileSlug) {
+			a.ReapplyCaches(ctx, s.Name())
+			if hasCache {
+				_, _ = a.unmountStaleCaches(ctx, s.Name(), []fleet.Cache{*c})
+			}
+		}
 		a.Notify(TopicProfiles)
 		return nil
 	})
 }
 
-// DetachProfileMount opts a sandbox out of one profile mount and unmounts it.
+// DetachProfileMount opts a sandbox out of one profile mount and unmounts it
+// if no longer desired by direct mounts or another profile.
 func (a *App) DetachProfileMount(ctx context.Context, name, hostPath, targetPath string) error {
+	hostPath = fleet.ExpandHome(hostPath)
+	targetPath = strings.TrimSpace(targetPath)
 	return a.withFleetLock(func() error {
 		if err := a.updateSandboxOptOut(ctx, name, func(o *fleet.SandboxOptOut) {
-			key := fleet.MountRef{HostPath: hostPath, TargetPath: targetPath}.Key()
+			key := fleet.MountRef{HostPath: hostPath, TargetPath: mountTarget(hostPath, targetPath)}.Key()
 			if !slices.Contains(o.Mounts, key) {
 				o.Mounts = append(o.Mounts, key)
 			}
 		}); err != nil {
 			return err
 		}
-		if info, err := a.Sbx.InspectSandbox(ctx, name); err == nil && info.Running() {
-			if err := a.Sbx.UnmountFolderAt(ctx, name, hostPath, targetPath); err != nil {
-				return err
+		a.Notify(TopicSandbox(name))
+		stillDesired := false
+		if s, ok := a.Fleet.SandboxByName(name); ok && sandboxDirectlyDesiresMount(s, hostPath, targetPath) {
+			stillDesired = true
+		}
+		if !stillDesired {
+			if targets, err := a.profileMountsForSandbox(ctx, name, nil); err == nil && targetStillDesired(targets, hostPath, targetPath) {
+				stillDesired = true
 			}
 		}
-		a.Notify(TopicSandbox(name))
+		if !stillDesired {
+			if info, err := a.Sbx.InspectSandbox(ctx, name); err == nil && info.Running() {
+				if err := a.Sbx.UnmountFolderAt(ctx, name, hostPath, mountTarget(hostPath, targetPath)); err != nil {
+					return err
+				}
+			}
+		}
 		return nil
 	})
 }
 
 // ApplyProfileMount clears a sandbox opt-out and attaches the mount at once.
 func (a *App) ApplyProfileMount(ctx context.Context, name, hostPath, targetPath string) error {
+	hostPath = fleet.ExpandHome(hostPath)
+	targetPath = strings.TrimSpace(targetPath)
 	return a.withFleetLock(func() error {
 		if err := a.updateSandboxOptOut(ctx, name, func(o *fleet.SandboxOptOut) {
-			key := fleet.MountRef{HostPath: hostPath, TargetPath: targetPath}.Key()
+			key := fleet.MountRef{HostPath: hostPath, TargetPath: mountTarget(hostPath, targetPath)}.Key()
+			rawKey := fleet.MountRef{HostPath: hostPath, TargetPath: targetPath}.Key()
 			kept := o.Mounts[:0]
 			for _, k := range o.Mounts {
-				if k != key {
+				if k != key && k != rawKey {
 					kept = append(kept, k)
 				}
 			}
@@ -191,15 +244,16 @@ func (a *App) ApplyProfileMount(ctx context.Context, name, hostPath, targetPath 
 		}); err != nil {
 			return err
 		}
+		a.Notify(TopicSandbox(name))
 		if _, errs := a.syncProfileMounts(ctx, name, nil); len(errs) > 0 {
 			return errors.New(strings.Join(errs, "; "))
 		}
-		a.Notify(TopicSandbox(name))
 		return nil
 	})
 }
 
-// DetachProfileCache opts a sandbox out of one profile cache and unmounts it.
+// DetachProfileCache opts a sandbox out of one profile cache and unmounts it
+// if no longer desired by direct attachments or another profile.
 func (a *App) DetachProfileCache(ctx context.Context, name, cacheSlug string) error {
 	return a.withFleetLock(func() error {
 		if err := a.updateSandboxOptOut(ctx, name, func(o *fleet.SandboxOptOut) {
@@ -209,16 +263,19 @@ func (a *App) DetachProfileCache(ctx context.Context, name, cacheSlug string) er
 		}); err != nil {
 			return err
 		}
+		a.Notify(TopicSandbox(name))
 		if c, ok := a.Fleet.Cache(cacheSlug); ok {
-			if info, err := a.Sbx.InspectSandbox(ctx, name); err == nil && info.Running() {
-				if mounts, err := a.Sbx.Mounts(ctx, name); err == nil && mountPresent(mounts, c.App.HostPath, c.App.TargetPath) {
-					if err := a.Sbx.UnmountFolderAt(ctx, name, c.App.HostPath, c.App.TargetPath); err != nil {
-						return err
+			desired, err := a.desiredCaches(ctx, name)
+			if err == nil && !cacheInList(desired, cacheSlug) {
+				if info, err := a.Sbx.InspectSandbox(ctx, name); err == nil && info.Running() {
+					if mounts, err := a.Sbx.Mounts(ctx, name); err == nil && cacheMounted(mounts, *c) {
+						if err := a.Sbx.UnmountFolderAt(ctx, name, c.App.HostPath, c.App.EffectiveTarget()); err != nil {
+							return err
+						}
 					}
 				}
 			}
 		}
-		a.Notify(TopicSandbox(name))
 		return nil
 	})
 }
@@ -237,14 +294,24 @@ func (a *App) ApplyProfileCache(ctx context.Context, name, cacheSlug string) err
 		}); err != nil {
 			return err
 		}
-		if c, ok := a.Fleet.Cache(cacheSlug); ok {
+		a.Notify(TopicSandbox(name))
+		if c, ok := a.Fleet.Cache(cacheSlug); ok && c.App.IsEnabled() {
 			if info, err := a.Sbx.InspectSandbox(ctx, name); err == nil && info.Running() {
-				if err := a.mountCache(ctx, name, *c); err != nil {
+				live, err := a.Sbx.Mounts(ctx, name)
+				if err != nil {
 					return err
+				}
+				current, err := a.releaseDriftedMount(ctx, name, live, c.App.HostPath, c.App.EffectiveTarget(), c.App.ReadOnly)
+				if err != nil {
+					return err
+				}
+				if !current {
+					if err := a.mountCache(ctx, name, *c); err != nil {
+						return err
+					}
 				}
 			}
 		}
-		a.Notify(TopicSandbox(name))
 		return nil
 	})
 }
@@ -267,7 +334,8 @@ func (a *App) profileMountsForSandbox(ctx context.Context, name string, live []s
 	var order []key
 	for _, p := range a.profilesForSandbox(s) {
 		for _, m := range p.App.Mounts {
-			k := key{m.HostPath, m.TargetPath}
+			normTarget := mountTarget(m.HostPath, m.TargetPath)
+			k := key{m.HostPath, normTarget}
 			target, ok := grouped[k]
 			if !ok {
 				target = &SandboxProfileMount{ProfileMountTarget: ProfileMountTarget{
@@ -287,7 +355,8 @@ func (a *App) profileMountsForSandbox(ctx context.Context, name string, live []s
 	out := make([]SandboxProfileMount, 0, len(order))
 	for _, k := range order {
 		target := grouped[k]
-		target.OptedOut = optedOut[fleet.MountRef{HostPath: target.HostPath, TargetPath: target.TargetPath}.Key()]
+		target.OptedOut = optedOut[fleet.MountRef{HostPath: target.HostPath, TargetPath: target.TargetPath}.Key()] ||
+			optedOut[fleet.MountRef{HostPath: target.HostPath, TargetPath: k.target}.Key()]
 		target.Attached = mountPresent(live, target.HostPath, target.TargetPath)
 		sort.Strings(target.ProfileNames)
 		out = append(out, *target)
@@ -339,15 +408,18 @@ func (a *App) syncProfileMounts(ctx context.Context, name string, stale []fleet.
 		}
 		applied++
 	}
+	unmounted := 0
 	for _, m := range stale {
 		if targetStillDesired(targets, m.HostPath, m.TargetPath) || !mountPresent(live, m.HostPath, m.TargetPath) {
 			continue
 		}
-		if err := a.Sbx.UnmountFolderAt(ctx, name, m.HostPath, m.TargetPath); err != nil {
+		if err := a.Sbx.UnmountFolderAt(ctx, name, m.HostPath, mountTarget(m.HostPath, m.TargetPath)); err != nil {
 			errs = append(errs, fmt.Sprintf("%s: %v", m.HostPath, err))
+			continue
 		}
+		unmounted++
 	}
-	if applied > 0 {
+	if applied > 0 || unmounted > 0 {
 		a.Notify(TopicSandbox(name))
 	}
 	return applied, errs
@@ -414,6 +486,11 @@ func (a *App) reapplyProfileToSandboxes(ctx context.Context, profileSlug string)
 }
 
 func (a *App) sandboxesReferencingProfile(profileSlug string) []*fleet.Sandbox {
+	if p, ok := a.Fleet.Profile(profileSlug); ok && p.App.Global {
+		all := a.Fleet.Sandboxes()
+		out := make([]*fleet.Sandbox, 0, len(all))
+		return append(out, all...)
+	}
 	out := []*fleet.Sandbox{}
 	for _, s := range a.Fleet.Sandboxes() {
 		if slices.Contains(s.App.Profiles, profileSlug) {
@@ -421,6 +498,16 @@ func (a *App) sandboxesReferencingProfile(profileSlug string) []*fleet.Sandbox {
 		}
 	}
 	return out
+}
+
+func sandboxDirectlyDesiresMount(s *fleet.Sandbox, hostPath, targetPath string) bool {
+	want := mountTarget(hostPath, targetPath)
+	for _, m := range s.App.Mounts {
+		if m.HostPath == hostPath && mountTarget(m.HostPath, m.TargetPath) == want {
+			return true
+		}
+	}
+	return false
 }
 
 // updateSandboxOptOut mutates a sandbox's opt-out block and saves the file.

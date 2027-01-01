@@ -13,7 +13,7 @@ func (c *Client) SettingsGet(ctx context.Context, key string) (string, error) {
 	if key == "" {
 		return "", errors.New("setting key is required")
 	}
-	out, err := c.runCLI(ctx, nil, nil, "settings", "get", key)
+	out, err := c.runCLI(ctx, nil, nil, "settings", "get", "--", key)
 	if err != nil {
 		return "", err
 	}
@@ -31,6 +31,6 @@ func (c *Client) SettingsSet(ctx context.Context, key, value string) error {
 	if strings.TrimSpace(value) == "" {
 		return errors.New("setting value is required")
 	}
-	_, err := c.runCLI(ctx, nil, nil, "settings", "set", key, value)
+	_, err := c.runCLI(ctx, nil, nil, "settings", "set", "--", key, value)
 	return err
 }

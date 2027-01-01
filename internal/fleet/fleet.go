@@ -273,9 +273,11 @@ func (f *Fleet) loadSandboxes(loaded *loadedSet) (map[string]*Sandbox, []FileErr
 			continue
 		}
 		var app SandboxApp
-		if err := readYAML(sidecarPath, &app); err != nil {
-			errs = append(errs, FileError{Path: sidecarPath, Err: err})
-			continue
+		if fileExists(sidecarPath) {
+			if err := readYAML(sidecarPath, &app); err != nil {
+				errs = append(errs, FileError{Path: sidecarPath, Err: err})
+				continue
+			}
 		}
 		if strings.TrimSpace(app.Sandbox) == "" {
 			app.Sandbox = spec.DisplayName
@@ -428,6 +430,8 @@ func (f *Fleet) CreateSandbox(name string, spec Spec, app SandboxApp) (*Sandbox,
 	defer f.mu.Unlock()
 	slug := f.uniqueSandboxSlug(name)
 	dir := filepath.Join(f.dir, sandboxesDir, slug)
+	spec = spec.Clone()
+	app = app.Clone()
 	spec.SchemaVersion = "2"
 	spec.Kind = "mixin"
 	spec.Name = slug
@@ -440,7 +444,7 @@ func (f *Fleet) CreateSandbox(name string, spec Spec, app SandboxApp) (*Sandbox,
 	if err := s.write(); err != nil {
 		return nil, err
 	}
-	f.sandboxes[slug] = s
+	f.sandboxes[slug] = s.Clone()
 	f.markWritten(EntitySandbox, slug, dir)
 	return s.Clone(), nil
 }
@@ -449,6 +453,9 @@ func (f *Fleet) CreateSandbox(name string, spec Spec, app SandboxApp) (*Sandbox,
 func (f *Fleet) SaveSandbox(s *Sandbox) error {
 	if s == nil || strings.TrimSpace(s.Slug) == "" {
 		return errors.New("sandbox slug is required")
+	}
+	if err := validateSlug(s.Slug); err != nil {
+		return err
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -467,6 +474,9 @@ func (f *Fleet) SaveSandbox(s *Sandbox) error {
 
 // DeleteSandbox removes a sandbox directory from disk.
 func (f *Fleet) DeleteSandbox(slug string) error {
+	if err := validateSlug(slug); err != nil {
+		return err
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if err := os.RemoveAll(filepath.Join(f.dir, sandboxesDir, slug)); err != nil {
@@ -478,8 +488,9 @@ func (f *Fleet) DeleteSandbox(slug string) error {
 }
 
 // MigrateSandbox converts a legacy spec.yaml sandbox directory to sbxenv.yaml
-// + sandwarden.yaml and removes spec.yaml. It returns true when a conversion
-// was performed and false when the sandbox was already migrated.
+// + sandwarden.yaml and removes spec.yaml when no legacy kit-only fields remain.
+// It returns true when a conversion was performed and false when the sandbox
+// was already migrated.
 func (f *Fleet) MigrateSandbox(slug string) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -493,32 +504,42 @@ func (f *Fleet) MigrateSandbox(slug string) (bool, error) {
 		return false, nil
 	}
 	env, _ := BuildSbxenv(s.Name(), s.Spec, s.App)
-	s.Sbxenv = &env
-	if err := writeYAML(sbxenvPath, sandboxHeader, s.Sbxenv); err != nil {
+	if err := writeYAML(sbxenvPath, sandboxHeader, &env); err != nil {
 		return false, err
 	}
 	if err := writeYAML(filepath.Join(s.Dir, sidecarFile), "", s.App); err != nil {
 		return false, err
 	}
-	if err := os.Remove(specPath); err != nil && !os.IsNotExist(err) {
+	if hasLegacySpecFields(s.Spec) {
+		if err := writeYAML(specPath, sandboxLegacyHeader, s.Spec); err != nil {
+			return false, err
+		}
+	} else if err := os.Remove(specPath); err != nil && !os.IsNotExist(err) {
 		return false, err
 	}
+	s.Sbxenv = &env
 	f.markWritten(EntitySandbox, s.Slug, s.Dir)
 	return true, nil
 }
 
 func (s *Sandbox) write() error {
 	env, _ := BuildSbxenv(s.Name(), s.Spec, s.App)
-	s.Sbxenv = &env
-	if err := writeYAML(filepath.Join(s.Dir, sbxenvFile), sandboxHeader, s.Sbxenv); err != nil {
+	if err := writeYAML(filepath.Join(s.Dir, sbxenvFile), sandboxHeader, &env); err != nil {
 		return err
 	}
+	specPath := filepath.Join(s.Dir, specFile)
 	if hasLegacySpecFields(s.Spec) {
-		if err := writeYAML(filepath.Join(s.Dir, specFile), sandboxLegacyHeader, s.Spec); err != nil {
+		if err := writeYAML(specPath, sandboxLegacyHeader, s.Spec); err != nil {
 			return err
 		}
+	} else if err := os.Remove(specPath); err != nil && !os.IsNotExist(err) {
+		return err
 	}
-	return writeYAML(filepath.Join(s.Dir, sidecarFile), "", s.App)
+	if err := writeYAML(filepath.Join(s.Dir, sidecarFile), "", s.App); err != nil {
+		return err
+	}
+	s.Sbxenv = &env
+	return nil
 }
 
 func (f *Fleet) uniqueSandboxSlug(name string) string {
@@ -555,6 +576,8 @@ func (f *Fleet) CreateProfile(label string, spec Spec, app ProfileApp) (*Profile
 	defer f.mu.Unlock()
 	slug := uniqueSlug(filepath.Join(f.dir, profilesDir), label)
 	dir := filepath.Join(f.dir, profilesDir, slug)
+	spec = spec.Clone()
+	app = app.Clone()
 	spec.SchemaVersion = "2"
 	spec.Kind = "mixin"
 	spec.Name = slug
@@ -566,7 +589,7 @@ func (f *Fleet) CreateProfile(label string, spec Spec, app ProfileApp) (*Profile
 	if err := p.write(); err != nil {
 		return nil, err
 	}
-	f.profiles[slug] = p
+	f.profiles[slug] = p.Clone()
 	f.markWritten(EntityProfile, slug, dir)
 	return p.Clone(), nil
 }
@@ -575,6 +598,9 @@ func (f *Fleet) CreateProfile(label string, spec Spec, app ProfileApp) (*Profile
 func (f *Fleet) SaveProfile(p *Profile) error {
 	if p == nil || strings.TrimSpace(p.Slug) == "" {
 		return errors.New("profile slug is required")
+	}
+	if err := validateSlug(p.Slug); err != nil {
+		return err
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -596,6 +622,9 @@ func (f *Fleet) SaveProfile(p *Profile) error {
 
 // DeleteProfile removes a profile directory from disk.
 func (f *Fleet) DeleteProfile(slug string) error {
+	if err := validateSlug(slug); err != nil {
+		return err
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if err := os.RemoveAll(filepath.Join(f.dir, profilesDir, slug)); err != nil {
@@ -643,13 +672,14 @@ func (f *Fleet) CreateCache(label string, app CacheApp) (*Cache, error) {
 	defer f.mu.Unlock()
 	slug := uniqueSlug(filepath.Join(f.dir, cachesDir), label)
 	dir := filepath.Join(f.dir, cachesDir, slug)
+	app = app.Clone()
 	app.Name = label
 	c := &Cache{Slug: slug, Dir: dir, App: app}
 	c.normalize()
 	if err := c.write(); err != nil {
 		return nil, err
 	}
-	f.caches[slug] = c
+	f.caches[slug] = c.Clone()
 	f.markWritten(EntityCache, slug, dir)
 	return c.Clone(), nil
 }
@@ -658,6 +688,9 @@ func (f *Fleet) CreateCache(label string, app CacheApp) (*Cache, error) {
 func (f *Fleet) SaveCache(c *Cache) error {
 	if c == nil || strings.TrimSpace(c.Slug) == "" {
 		return errors.New("cache slug is required")
+	}
+	if err := validateSlug(c.Slug); err != nil {
+		return err
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -673,6 +706,9 @@ func (f *Fleet) SaveCache(c *Cache) error {
 
 // DeleteCache removes a cache directory from disk.
 func (f *Fleet) DeleteCache(slug string) error {
+	if err := validateSlug(slug); err != nil {
+		return err
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if err := os.RemoveAll(filepath.Join(f.dir, cachesDir, slug)); err != nil {
@@ -727,11 +763,12 @@ func (f *Fleet) CreateStore(reg StoreReg) (*StoreReg, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	root := f.storeRoot(reg.Kind)
-	reg.Slug = uniqueSlug(root, reg.Name)
+	stores := f.storeMap(reg.Kind)
+	reg.Slug = uniqueStoreSlug(root, reg.Name, stores)
 	if err := reg.write(root); err != nil {
 		return nil, err
 	}
-	f.storeMap(reg.Kind)[reg.Slug] = &reg
+	stores[reg.Slug] = reg.Clone()
 	f.markFile(storeEntityKind(reg.Kind), reg.Slug, reg.Slug+".yaml", reg.path(root))
 	return reg.Clone(), nil
 }
@@ -740,6 +777,9 @@ func (f *Fleet) CreateStore(reg StoreReg) (*StoreReg, error) {
 func (f *Fleet) SaveStore(reg *StoreReg) error {
 	if reg == nil || strings.TrimSpace(reg.Slug) == "" {
 		return errors.New("store slug is required")
+	}
+	if err := validateSlug(reg.Slug); err != nil {
+		return err
 	}
 	if strings.TrimSpace(reg.URL) == "" {
 		return errors.New("store url is required")
@@ -757,6 +797,9 @@ func (f *Fleet) SaveStore(reg *StoreReg) error {
 
 // DeleteStore removes a store registration from disk.
 func (f *Fleet) DeleteStore(kind StoreKind, slug string) error {
+	if err := validateSlug(slug); err != nil {
+		return err
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if err := os.Remove(filepath.Join(f.storeRoot(kind), slug+".yaml")); err != nil && !os.IsNotExist(err) {
@@ -801,6 +844,17 @@ func (f *Fleet) SetConfig(cfg AppConfig) error {
 	return nil
 }
 
+func validateSlug(slug string) error {
+	if strings.TrimSpace(slug) == "" {
+		return errors.New("slug is required")
+	}
+	if slug == "." || slug == ".." || strings.ContainsAny(slug, `/\`) ||
+		filepath.Clean(slug) != slug || filepath.Base(slug) != slug {
+		return fmt.Errorf("invalid slug %q", slug)
+	}
+	return nil
+}
+
 func uniqueSlug(root, name string) string {
 	base := Slugify(name)
 	for i := 1; ; i++ {
@@ -809,6 +863,22 @@ func uniqueSlug(root, name string) string {
 			candidate = fmt.Sprintf("%s-%d", base, i)
 		}
 		if !dirExists(filepath.Join(root, candidate)) {
+			return candidate
+		}
+	}
+}
+
+func uniqueStoreSlug(root, name string, existing map[string]*StoreReg) string {
+	base := Slugify(name)
+	for i := 1; ; i++ {
+		candidate := base
+		if i > 1 {
+			candidate = fmt.Sprintf("%s-%d", base, i)
+		}
+		if _, taken := existing[candidate]; taken {
+			continue
+		}
+		if !fileExists(filepath.Join(root, candidate+".yaml")) {
 			return candidate
 		}
 	}

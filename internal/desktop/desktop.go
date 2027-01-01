@@ -43,7 +43,7 @@ func Attach(d *Desktop, w *application.App) {
 // Health reports the sandboxd daemon state along with the socket and CLI in
 // use.
 func (d *Desktop) Health() Health {
-	health := Health{OK: true, Socket: sbx.SocketPath(), SbxBinary: sbx.BinaryPath()}
+	health := Health{OK: true, Socket: d.app.Sbx.SocketPath(), SbxBinary: sbx.BinaryPath()}
 	status, err := d.app.Sbx.DaemonStatus(d.root)
 	if err != nil {
 		health.OK = false

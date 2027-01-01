@@ -18,7 +18,16 @@ export function bareHost(host: string): string {
   let h = host.trim().toLowerCase();
   h = h.replace(/^[a-z][a-z0-9+.-]*:\/\//, ""); // strip scheme (http://, https://)
   h = h.replace(/\/.*$/, ""); // strip trailing path
-  return h.replace(/:\d+$/, ""); // strip port
+  if (h.startsWith("[")) {
+    // Bracketed IPv6 literal, optionally followed by :port (e.g. [::1]:8080).
+    return h.replace(/(\]):\d+$/, "$1");
+  }
+  // Only strip :port when there is a single colon so unbracketed IPv6 (::1, 2001:db8::1) is preserved.
+  const colon = h.indexOf(":");
+  if (colon !== -1 && h.indexOf(":", colon + 1) === -1) {
+    return h.replace(/:\d+$/, "");
+  }
+  return h;
 }
 
 export function isCatchAllResource(resource: string): boolean {
@@ -34,7 +43,9 @@ export function isHttpRule(rule: PolicyRule): boolean {
 
 export function isUrlPathResource(resource: string): boolean {
   const normalized = resource.trim().toLowerCase().replace(/^[a-z][a-z0-9+.-]*:\/\//, "");
-  return normalized.includes("/");
+  const slash = normalized.indexOf("/");
+  if (slash === -1) return false;
+  return slash < normalized.length - 1;
 }
 
 export function isRuleActive(rule: PolicyRule): boolean {

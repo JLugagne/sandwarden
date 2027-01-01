@@ -84,3 +84,122 @@ func TestCreateSandboxAttachesAutoCaches(t *testing.T) {
 		t.Fatalf("sandbox mounts = %v, want auto-attach cache mounted; output: %s", mounts, out.String())
 	}
 }
+
+func TestUpdateCacheDisableUnmountsAndNotifies(t *testing.T) {
+	ctx := context.Background()
+	a, _ := newTestApp(t, "box")
+	fake := newFakeSbx(t)
+	host := t.TempDir()
+	seedBareSandbox(t, a)
+
+	cache, err := a.CreateCache(ctx, CacheInput{Name: "npm", HostPath: host, TargetPath: "/npm", Enabled: true})
+	if err != nil {
+		t.Fatalf("CreateCache: %v", err)
+	}
+	if err := a.AssignCache(ctx, "box", cache.Slug); err != nil {
+		t.Fatalf("AssignCache: %v", err)
+	}
+	if !hasMount(fake.mounts(t, "box"), host, "/npm", false) {
+		t.Fatalf("expected cache mounted: %+v", fake.mounts(t, "box"))
+	}
+
+	events, unsub := a.Hub.Subscribe()
+	defer unsub()
+
+	if _, err := a.UpdateCache(ctx, cache.Slug, CacheInput{Name: "npm", HostPath: host, TargetPath: "/npm", Enabled: false}); err != nil {
+		t.Fatalf("UpdateCache disable: %v", err)
+	}
+	if hasMount(fake.mounts(t, "box"), host, "/npm", false) {
+		t.Fatalf("disabled cache remained mounted: %+v", fake.mounts(t, "box"))
+	}
+	waitForTopic(t, events, TopicSandbox("box"))
+}
+
+func TestDeleteCacheScrubsProfiles(t *testing.T) {
+	ctx := context.Background()
+	a, _ := newTestApp(t, "box")
+	newFakeSbx(t)
+	host := t.TempDir()
+
+	cache, err := a.CreateCache(ctx, CacheInput{Name: "pip", HostPath: host, TargetPath: "/pip", Enabled: true})
+	if err != nil {
+		t.Fatalf("CreateCache: %v", err)
+	}
+	if _, err := a.CreateProfile(ctx, "Py", "", false, false); err != nil {
+		t.Fatalf("CreateProfile: %v", err)
+	}
+	if err := a.AddProfileCache(ctx, "py", cache.Slug); err != nil {
+		t.Fatalf("AddProfileCache: %v", err)
+	}
+	if err := a.DeleteCache(ctx, cache.Slug); err != nil {
+		t.Fatalf("DeleteCache: %v", err)
+	}
+	p, ok := a.Fleet.Profile("py")
+	if !ok {
+		t.Fatal("profile missing")
+	}
+	if slices.Contains(p.App.Caches, cache.Slug) {
+		t.Fatalf("deleted cache remained in profile: %v", p.App.Caches)
+	}
+}
+
+func TestUnassignCacheKeepsProfileCacheMounted(t *testing.T) {
+	ctx := context.Background()
+	a, _ := newTestApp(t, "box")
+	fake := newFakeSbx(t)
+	host := t.TempDir()
+	seedBareSandbox(t, a)
+
+	cache, err := a.CreateCache(ctx, CacheInput{Name: "cargo", HostPath: host, TargetPath: "/cargo", Enabled: true})
+	if err != nil {
+		t.Fatalf("CreateCache: %v", err)
+	}
+	if _, err := a.CreateProfile(ctx, "Rust", "", false, true); err != nil {
+		t.Fatalf("CreateProfile: %v", err)
+	}
+	if err := a.AddProfileCache(ctx, "rust", cache.Slug); err != nil {
+		t.Fatalf("AddProfileCache: %v", err)
+	}
+	if err := a.AssignCache(ctx, "box", cache.Slug); err != nil {
+		t.Fatalf("AssignCache: %v", err)
+	}
+	if err := a.UnassignCache(ctx, "box", cache.Slug); err != nil {
+		t.Fatalf("UnassignCache: %v", err)
+	}
+	if !hasMount(fake.mounts(t, "box"), host, "/cargo", false) {
+		t.Fatalf("profile-provided cache was unmounted on direct unassign: %+v", fake.mounts(t, "box"))
+	}
+}
+
+func TestAssignCacheSkipsDisabledAndFixesDrift(t *testing.T) {
+	ctx := context.Background()
+	a, _ := newTestApp(t, "box")
+	fake := newFakeSbx(t)
+	host := t.TempDir()
+	seedBareSandbox(t, a)
+
+	disabled, err := a.CreateCache(ctx, CacheInput{Name: "off", HostPath: host, TargetPath: "/off", Enabled: false})
+	if err != nil {
+		t.Fatalf("CreateCache disabled: %v", err)
+	}
+	if err := a.AssignCache(ctx, "box", disabled.Slug); err != nil {
+		t.Fatalf("AssignCache disabled: %v", err)
+	}
+	if hasMount(fake.mounts(t, "box"), host, "/off", false) {
+		t.Fatalf("disabled cache was mounted: %+v", fake.mounts(t, "box"))
+	}
+
+	ro, err := a.CreateCache(ctx, CacheInput{Name: "rocache", HostPath: host, TargetPath: "/ro", ReadOnly: true, Enabled: true})
+	if err != nil {
+		t.Fatalf("CreateCache ro: %v", err)
+	}
+	if err := os.WriteFile(fake.state, []byte("box\x1f"+host+"\x1f/ro\x1f0\n"), 0o644); err != nil {
+		t.Fatalf("seed drifted mount: %v", err)
+	}
+	if err := a.AssignCache(ctx, "box", ro.Slug); err != nil {
+		t.Fatalf("AssignCache ro: %v", err)
+	}
+	if !hasMount(fake.mounts(t, "box"), host, "/ro", true) {
+		t.Fatalf("expected drifted cache rebound read-only: %+v", fake.mounts(t, "box"))
+	}
+}

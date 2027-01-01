@@ -532,3 +532,136 @@ func TestInstallDarwinBundle(t *testing.T) {
 		}
 	}
 }
+
+func TestRunningAppImagePlatformSymlinkAndAppDir(t *testing.T) {
+	dir := t.TempDir()
+	realImage := filepath.Join(dir, "real.AppImage")
+	writeTarget(t, realImage, "img")
+	linkImage := filepath.Join(dir, "link.AppImage")
+	if err := os.Symlink(realImage, linkImage); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	t.Setenv("APPIMAGE", linkImage)
+
+	// Must be skipped on non-linux platforms.
+	setPlatform(t, "darwin", "arm64")
+	if _, ok := runningAppImage(); ok {
+		t.Fatal("runningAppImage must return false on darwin")
+	}
+
+	// On linux, symlink target must be resolved.
+	setPlatform(t, "linux", "amd64")
+	t.Setenv("APPDIR", "")
+	got, ok := runningAppImage()
+	if !ok {
+		t.Fatal("expected runningAppImage true on linux without APPDIR")
+	}
+	wantReal, err := filepath.EvalSymlinks(realImage)
+	if err != nil {
+		t.Fatalf("eval symlinks: %v", err)
+	}
+	if got != wantReal {
+		t.Fatalf("runningAppImage = %q, want resolved %q", got, wantReal)
+	}
+
+	// If APPDIR is set to a directory that does not contain os.Executable(), skip.
+	t.Setenv("APPDIR", t.TempDir())
+	if _, ok := runningAppImage(); ok {
+		t.Fatal("runningAppImage must return false when executable is not under APPDIR")
+	}
+}
+
+func TestInstallExplicitExecutableSkipsAppImage(t *testing.T) {
+	setPlatform(t, "linux", "amd64")
+	asset := "sandwarden_linux_amd64.tar.gz"
+	archive := linuxArchive(t)
+	f := &releaseFixture{tag: "v9.9.9", asset: asset, archive: archive, checksums: checksumLine(asset, archive)}
+	server := serveRelease(t, f)
+	setWebBase(t, server.URL)
+
+	dir := t.TempDir()
+	image := filepath.Join(dir, "sandwarden.AppImage")
+	writeTarget(t, image, "old-appimage")
+	t.Setenv("APPIMAGE", image)
+	t.Setenv("APPDIR", "")
+
+	exe := filepath.Join(dir, "sandwarden")
+	writeTarget(t, exe, "old-binary")
+
+	res, err := Install(context.Background(), InstallOptions{Current: "v1.0.0", Executable: exe})
+	if err != nil {
+		t.Fatalf("install: %v", err)
+	}
+	if !res.Updated || res.Path != exe {
+		t.Fatalf("unexpected result: %+v", res)
+	}
+	if got := readFile(t, image); got != "old-appimage" {
+		t.Fatalf("appimage should not be modified: %q", got)
+	}
+	if got := readFile(t, exe); got != "new-binary" {
+		t.Fatalf("exe = %q, want new-binary", got)
+	}
+}
+
+func TestUniqueSiblingCreatesDirectory(t *testing.T) {
+	dir := t.TempDir()
+	base := filepath.Join(dir, "sandwarden.app")
+	p, err := uniqueSibling(base, ".new-")
+	if err != nil {
+		t.Fatalf("uniqueSibling: %v", err)
+	}
+	info, err := os.Stat(p)
+	if err != nil {
+		t.Fatalf("expected staging dir to exist: %v", err)
+	}
+	if !info.IsDir() {
+		t.Fatalf("expected staging path %q to be a directory", p)
+	}
+}
+
+func TestExtractArchiveCapsTotalSize(t *testing.T) {
+	setPlatform(t, "linux", "amd64")
+	prev := maxExtractedSize
+	maxExtractedSize = 64
+	t.Cleanup(func() { maxExtractedSize = prev })
+
+	archive := buildArchive(t, []archiveEntry{
+		{name: "sandwarden", body: strings.Repeat("a", 80), mode: 0o755},
+	})
+	archivePath := filepath.Join(t.TempDir(), "release.tar.gz")
+	if err := os.WriteFile(archivePath, archive, 0o644); err != nil {
+		t.Fatalf("write archive: %v", err)
+	}
+	if err := extractArchive(archivePath, t.TempDir()); err == nil {
+		t.Fatal("expected extracted size limit error")
+	}
+}
+
+func TestFetchChecksumsRejectsOversizedFile(t *testing.T) {
+	prev := maxChecksumsSize
+	maxChecksumsSize = 32
+	t.Cleanup(func() { maxChecksumsSize = prev })
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(strings.Repeat("a", 64)))
+	}))
+	defer server.Close()
+
+	if _, err := fetchChecksums(context.Background(), server.Client(), server.URL+"/checksums.txt"); err == nil {
+		t.Fatal("expected oversized checksums.txt error")
+	}
+}
+
+func TestDownloadClientRejectsHTTPSDowngrade(t *testing.T) {
+	client := newDownloadClient()
+	httpsReq, _ := http.NewRequest(http.MethodGet, "https://github.com/a", nil)
+	httpReq, _ := http.NewRequest(http.MethodGet, "http://evil.example/b", nil)
+	if err := client.CheckRedirect(httpReq, []*http.Request{httpsReq}); err == nil {
+		t.Fatal("expected https->http redirect downgrade to be rejected")
+	}
+	httpPrev, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1/a", nil)
+	httpNext, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1/b", nil)
+	if err := client.CheckRedirect(httpNext, []*http.Request{httpPrev}); err != nil {
+		t.Fatalf("expected http->http redirect to be allowed: %v", err)
+	}
+}

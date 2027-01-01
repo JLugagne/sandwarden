@@ -34,8 +34,12 @@ if [ "$1" = "kit" ] && [ "$2" = "add" ]; then
     printf '%s\n' "$FAKE_KIT_SBX_REFUSAL" >&2
     exit 1
   fi
-  printf '%s\n' "$4" >> "$state"
-  printf 'kit add: container recreated for %s\n' "$3"
+  shift 2
+  while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do shift; done
+  [ "$1" = "--" ] && shift
+  sandbox="$1"; ref="$2"
+  printf '%s\n' "$ref" >> "$state"
+  printf 'kit add: container recreated for %s\n' "$sandbox"
   exit 0
 fi
 if [ "$1" = "inspect" ]; then
@@ -124,7 +128,7 @@ func TestAttachKitRunsSbxAddAndPersistsReference(t *testing.T) {
 		t.Fatalf("sbx output was not streamed: %q", out.String())
 	}
 	calls := skillCalls(t, logPath)
-	if !slices.Contains(calls, "kit add alpha ./mcp-postgres") {
+	if !slices.Contains(calls, "kit add -- alpha ./mcp-postgres") {
 		t.Fatalf("sbx did not receive `kit add alpha ./mcp-postgres`: %v", calls)
 	}
 	if n := countCalls(calls, "kit add "); n != 1 {
@@ -152,7 +156,7 @@ func TestAttachKitPassesAndPersistsKitArgs(t *testing.T) {
 		t.Fatalf("attach: %v", err)
 	}
 	calls := skillCalls(t, logPath)
-	want := "kit add alpha ./mcp-postgres --kit-arg repo=acme/app --kit-arg mcp.strict=true"
+	want := "kit add --kit-arg repo=acme/app --kit-arg mcp.strict=true -- alpha ./mcp-postgres"
 	if !slices.Contains(calls, want) {
 		t.Fatalf("sbx did not receive the kit arguments: %v", calls)
 	}
@@ -220,7 +224,7 @@ func TestAttachKitRefusalLeavesSidecarUnchanged(t *testing.T) {
 		t.Fatalf("create.kits = %v, want the original %v", got, want)
 	}
 	calls := skillCalls(t, logPath)
-	if !slices.Contains(calls, "kit add alpha ./mcp-postgres") {
+	if !slices.Contains(calls, "kit add -- alpha ./mcp-postgres") {
 		t.Fatalf("the refusal was never attempted: %v", calls)
 	}
 	if n := countCalls(calls, "mount "); n != 0 {
@@ -311,5 +315,20 @@ func TestAttachKitValidatesBeforeCallingSbx(t *testing.T) {
 	}
 	if calls := skillCalls(t, logPath); len(calls) != 0 {
 		t.Fatalf("sbx was called before validation: %v", calls)
+	}
+}
+
+func TestAttachKitRejectsDuplicateWithTrailingSlash(t *testing.T) {
+	a, logPath := newKitAddApp(t)
+	dir := t.TempDir()
+	if _, err := a.AttachKit(context.Background(), "alpha", dir, nil, nil); err != nil {
+		t.Fatalf("first attach: %v", err)
+	}
+	if _, err := a.AttachKit(context.Background(), "alpha", dir+"/", nil, nil); err == nil || !strings.Contains(err.Error(), "already attached") {
+		t.Fatalf("expected duplicate error for trailing slash ref, got %v", err)
+	}
+	calls := skillCalls(t, logPath)
+	if n := countCalls(calls, "kit inspect "); n != 0 {
+		t.Fatalf("kit inspect ran for rejected duplicate: %v", calls)
 	}
 }

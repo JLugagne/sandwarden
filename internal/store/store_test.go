@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -194,5 +195,95 @@ func TestOpenKeepsCurrentLedger(t *testing.T) {
 	rules, err := again.ListAppliedRules(ctx, "web-dev", "box")
 	if err != nil || len(rules) != 1 {
 		t.Fatalf("the ledger must survive a reopen, got %+v, %v", rules, err)
+	}
+}
+
+func TestOpenKeepsCurrentKitItems(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "kits.db")
+	st, err := Open(path)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	want := []KitItem{{Store: "contrib", Kind: "mixin", Name: "go-lint", DisplayName: "Go lint", RequiresAgent: "claude", RelPath: "go-lint"}}
+	if err := st.ReplaceKitItems(ctx, "contrib", want); err != nil {
+		t.Fatalf("ReplaceKitItems: %v", err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	again, err := Open(path)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer func() { _ = again.Close() }()
+	items, err := again.ListKitItems(ctx, "contrib")
+	if err != nil || len(items) != 1 || items[0].Name != "go-lint" || items[0].RequiresAgent != "claude" {
+		t.Fatalf("current kit_items must survive a reopen, got %+v, %v", items, err)
+	}
+}
+
+func TestOpenDropsLegacyKitItemsWithStoreID(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "legacy-kits.db")
+	db, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatalf("open raw: %v", err)
+	}
+	legacy := []string{
+		`CREATE TABLE kit_items (id INTEGER PRIMARY KEY AUTOINCREMENT, store_id INTEGER NOT NULL, name TEXT NOT NULL)`,
+		`INSERT INTO kit_items (store_id, name) VALUES (1, 'old-kit')`,
+	}
+	for _, stmt := range legacy {
+		if _, err := db.ExecContext(ctx, stmt); err != nil {
+			t.Fatalf("seed legacy kit_items (%s): %v", stmt, err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close raw: %v", err)
+	}
+
+	st, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open on legacy kit_items must succeed: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+	if err := st.ReplaceKitItems(ctx, "kits", []KitItem{{Store: "kits", Kind: "mixin", Name: "new-kit", RelPath: "new-kit"}}); err != nil {
+		t.Fatalf("new kit_items schema unusable: %v", err)
+	}
+	items, err := st.ListKitItems(ctx, "kits")
+	if err != nil || len(items) != 1 || items[0].Name != "new-kit" {
+		t.Fatalf("ListKitItems = %+v, %v", items, err)
+	}
+}
+
+func TestOpenEscapesSpecialCharsInPath(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "a#b?c%20d")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	dbPath := filepath.Join(dir, "index#1?v=2%3.db")
+	st, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open with special chars in path: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+	if _, err := os.Stat(dbPath); err != nil {
+		t.Fatalf("expected db file at %s, got %v", dbPath, err)
+	}
+	var fk int
+	if err := st.db.QueryRow("PRAGMA foreign_keys").Scan(&fk); err != nil {
+		t.Fatalf("PRAGMA foreign_keys: %v", err)
+	}
+	if fk != 1 {
+		t.Fatalf("PRAGMA foreign_keys = %d, want 1 (query params must not be dropped)", fk)
+	}
+	var journal string
+	if err := st.db.QueryRow("PRAGMA journal_mode").Scan(&journal); err != nil {
+		t.Fatalf("PRAGMA journal_mode: %v", err)
+	}
+	if journal != "wal" {
+		t.Fatalf("PRAGMA journal_mode = %q, want wal (query params must not be dropped)", journal)
 	}
 }

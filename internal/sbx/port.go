@@ -13,7 +13,7 @@ func (c *Client) ListPorts(ctx context.Context, sandbox string) ([]PublishedPort
 	if sandbox == "" {
 		return nil, errors.New("sandbox name is required")
 	}
-	raw, err := c.runCLI(ctx, nil, nil, "port", "ls", sandbox, "--json")
+	raw, _, err := c.runCLIStreams(ctx, nil, nil, "port", "ls", "--json", "--", sandbox)
 	if err != nil {
 		return nil, err
 	}
@@ -41,7 +41,7 @@ func (c *Client) PublishPorts(ctx context.Context, sandbox string, specs ...stri
 	if len(cleaned) == 0 {
 		return errors.New("at least one port spec is required")
 	}
-	args := append([]string{"port", "publish", sandbox}, cleaned...)
+	args := append([]string{"port", "publish", "--", sandbox}, cleaned...)
 	_, err := c.runCLI(ctx, nil, nil, args...)
 	return err
 }
@@ -56,7 +56,7 @@ func (c *Client) UnpublishPorts(ctx context.Context, sandbox string, specs ...st
 	if len(cleaned) == 0 {
 		return errors.New("at least one port spec is required")
 	}
-	args := append([]string{"port", "unpublish", sandbox}, cleaned...)
+	args := append([]string{"port", "unpublish", "--", sandbox}, cleaned...)
 	_, err := c.runCLI(ctx, nil, nil, args...)
 	return err
 }

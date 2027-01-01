@@ -200,3 +200,17 @@ func TestRecreateWarnsOnIncompleteConfig(t *testing.T) {
 		t.Fatalf("recreate did not warn about the incomplete config:\n%s", out.String())
 	}
 }
+
+func TestImportDeduplicatesNames(t *testing.T) {
+	ctx := context.Background()
+	a, _ := newTestApp(t, "box-a")
+	newSkillsStub(t)
+
+	report, err := a.ImportSandboxes(ctx, []string{"box-a", " box-a ", "box-a"})
+	if err != nil {
+		t.Fatalf("import: %v", err)
+	}
+	if report.Created != 1 || report.Configured != 0 || report.Failed != 0 || len(report.Results) != 1 {
+		t.Fatalf("duplicate names were double-counted: %+v", report)
+	}
+}

@@ -22,10 +22,12 @@ interface Entry extends JobSnapshot {
 class JobHub {
   private readonly jobs = new Map<string, Entry>();
   private static maxBuffer = 256 * 1024;
+  private static maxJobs = 50;
 
   ensure(id: string): void {
     if (!this.jobs.has(id)) {
       this.jobs.set(id, { output: "", status: "running", listeners: new Set() });
+      this.prune();
     }
   }
 
@@ -38,6 +40,7 @@ class JobHub {
       this.emit(entry);
     } else {
       this.jobs.set(id, { output: "", status: "running", listeners: new Set() });
+      this.prune();
     }
   }
 
@@ -55,19 +58,33 @@ class JobHub {
     }
     this.jobs.set(id, entry);
     this.emit(entry);
+    this.prune();
   }
 
   subscribe(id: string, listener: () => void): () => void {
     const entry = this.jobs.get(id) ?? { output: "", status: "running" as JobStatus, listeners: new Set() };
     entry.listeners.add(listener);
     this.jobs.set(id, entry);
-    return () => entry.listeners.delete(listener);
+    return () => {
+      entry.listeners.delete(listener);
+      this.prune();
+    };
   }
 
   snapshot(id: string): JobSnapshot {
     const entry = this.jobs.get(id);
     if (!entry) return EMPTY;
     return { output: entry.output, status: entry.status, error: entry.error };
+  }
+
+  private prune(): void {
+    if (this.jobs.size <= JobHub.maxJobs) return;
+    for (const [id, entry] of this.jobs) {
+      if (this.jobs.size <= JobHub.maxJobs) break;
+      if (entry.status !== "running" && entry.listeners.size === 0) {
+        this.jobs.delete(id);
+      }
+    }
   }
 
   private emit(entry: Entry): void {

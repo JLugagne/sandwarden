@@ -291,3 +291,78 @@ func TestVersionAtLeast(t *testing.T) {
 		})
 	}
 }
+
+func TestResetVersionCachePreventsStaleWrite(t *testing.T) {
+	dir := t.TempDir()
+	started := filepath.Join(dir, "started")
+	release := filepath.Join(dir, "release")
+	bin := filepath.Join(dir, "sbx")
+	script := "#!/bin/sh\n" +
+		"if [ \"$1\" = \"version\" ] && [ \"$2\" = \"--json\" ]; then\n" +
+		"  touch \"" + started + "\"\n" +
+		"  while [ ! -f \"" + release + "\" ]; do sleep 0.01; done\n" +
+		"  echo '{\"client\":{\"version\":\"v0.43.0\"}}'\n" +
+		"  exit 0\n" +
+		"fi\n" +
+		"exit 0\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatalf("write fake sbx: %v", err)
+	}
+	t.Setenv(envBinary, bin)
+
+	client := New("/nonexistent.sock")
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = client.loadVersions(context.Background())
+	}()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if _, err := os.Stat(started); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("in-flight loadVersions never started")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	client.ResetVersionCache()
+	if err := os.WriteFile(release, []byte("ok"), 0o644); err != nil {
+		t.Fatalf("release: %v", err)
+	}
+	<-done
+
+	client.versionMu.Lock()
+	loaded := client.versionLoaded
+	client.versionMu.Unlock()
+	if loaded {
+		t.Fatal("stale in-flight loadVersions must not repopulate cache after ResetVersionCache")
+	}
+}
+
+func TestVersionsDoesNotFallbackOnRestartOrCancel(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "calls.log")
+	bin := filepath.Join(dir, "sbx")
+	script := "#!/bin/sh\n" +
+		"printf '%s\\n' \"$*\" >> \"" + logPath + "\"\n" +
+		"if [ \"$1\" = \"version\" ] && [ \"$2\" = \"--json\" ]; then\n" +
+		"  echo 'warning: Docker Sandboxes has been updated and needs to restart' >&2\n" +
+		"  exit 1\n" +
+		"fi\n" +
+		"echo 'sbx version: v0.54.1 abc'\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatalf("write fake sbx: %v", err)
+	}
+	t.Setenv(envBinary, bin)
+
+	_, err := New("/nonexistent.sock").Versions(context.Background())
+	if err == nil {
+		t.Fatal("expected restart-required error")
+	}
+	if calls := stubCalls(t, logPath); len(calls) != 1 || calls[0] != "version --json" {
+		t.Fatalf("must not fall back to plain version on restart-required error, got %v", calls)
+	}
+}

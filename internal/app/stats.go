@@ -59,16 +59,14 @@ func (t *statsTracker) record(sandbox string, sample sbx.StatsSample, at time.Ti
 		MemoryTotal: sample.MemoryTotalKB * 1024,
 		SampledAt:   at,
 	}
-	if prev, ok := t.prev[sandbox]; ok && prev.CPUTotal > 0 {
+	if prev, ok := t.prev[sandbox]; ok && prev.CPUTotal > 0 && sample.CPUTotal > prev.CPUTotal && sample.CPUBusy >= prev.CPUBusy {
 		busy := float64(sample.CPUBusy - prev.CPUBusy)
 		total := float64(sample.CPUTotal - prev.CPUTotal)
-		if total > 0 && busy >= 0 {
-			percent := busy / total * 100
-			if percent > 100 {
-				percent = 100
-			}
-			usage.CPUPercent = percent
+		percent := busy / total * 100
+		if percent > 100 {
+			percent = 100
 		}
+		usage.CPUPercent = percent
 	}
 	t.prev[sandbox] = sample
 	t.usage[sandbox] = usage
@@ -120,6 +118,9 @@ func (a *App) sampleStats(ctx context.Context) {
 	seen := make(map[string]bool, len(sandboxes))
 	sampled := false
 	for _, sandbox := range sandboxes {
+		if ctx.Err() != nil {
+			return
+		}
 		if !sandbox.Running() {
 			continue
 		}
@@ -133,10 +134,22 @@ func (a *App) sampleStats(ctx context.Context) {
 		if !a.stats.probes.ready(sandbox.Name, time.Now()) {
 			continue
 		}
+		if ctx.Err() != nil || a.isStopping(sandbox.Name) {
+			if ctx.Err() != nil {
+				return
+			}
+			continue
+		}
 		probeCtx, cancel := context.WithTimeout(ctx, statsSampleTimeout)
 		sample, err := a.Sbx.Stats(probeCtx, sandbox.Name)
 		cancel()
 		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			if a.isStopping(sandbox.Name) {
+				continue
+			}
 			a.stats.probes.fail(sandbox.Name, time.Now())
 			continue
 		}

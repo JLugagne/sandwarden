@@ -28,6 +28,14 @@ export function splitList(value: string): string[] {
     .filter(Boolean);
 }
 
+/** Split a newline-delimited input into trimmed, non-empty entries without splitting on commas. */
+export function splitLines(value: string): string[] {
+  return value
+    .split(/\r?\n/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+}
+
 /** Join a nullable list for display. */
 export function joinList(values?: string[] | null, separator = ", "): string {
   return (values ?? []).join(separator);

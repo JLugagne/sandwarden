@@ -29,7 +29,7 @@ func (t Template) Reference() string {
 
 // ListTemplates returns every template image of the local runtime.
 func (c *Client) ListTemplates(ctx context.Context) ([]Template, error) {
-	raw, err := c.runCLI(ctx, nil, nil, "template", "ls", "--json")
+	raw, _, err := c.runCLIStreams(ctx, nil, nil, "template", "ls", "--json")
 	if err != nil {
 		return nil, err
 	}
@@ -51,7 +51,7 @@ func (c *Client) RemoveTemplate(ctx context.Context, ref string) error {
 	if ref == "" {
 		return errors.New("template reference is required")
 	}
-	_, err := c.runCLI(ctx, nil, nil, "template", "rm", ref)
+	_, err := c.runCLI(ctx, nil, nil, "template", "rm", "--", ref)
 	return err
 }
 
@@ -68,5 +68,5 @@ func (c *Client) SaveTemplate(ctx context.Context, sandbox, tag string, stream i
 	if tag == "" {
 		return "", errors.New("template tag is required")
 	}
-	return c.runCLI(ctx, nil, stream, "template", "save", sandbox, tag)
+	return c.runCLI(ctx, nil, stream, "template", "save", "--", sandbox, tag)
 }

@@ -139,3 +139,18 @@ func TestExportSbxenvRejectsMissingTargets(t *testing.T) {
 		t.Fatal("export of an unknown sandbox must fail")
 	}
 }
+
+func TestExportSbxenvCreatesOutputParentDirectory(t *testing.T) {
+	env := newCLIEnv(t)
+	fl := env.fleet(t)
+	exportSbxenvFixture(t, fl, "web-dev")
+	path := filepath.Join(t.TempDir(), "nested", "dir", "sbxenv.yaml")
+	stdout, stderr, err := env.execute(t, "export", "--sbxenv", "-o", path, "web-dev")
+	if err != nil {
+		t.Fatalf("export: %v\nstderr: %s", err, stderr)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("expected exported file at %s: %v", path, err)
+	}
+	mustContain(t, stdout, "wrote "+path)
+}

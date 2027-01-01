@@ -524,5 +524,95 @@ describe("secret env heuristic", () => {
       key: "GITHUB_TOKEN",
       reason: 'GitHub token prefix "ghp_"',
     });
+    // Commas inside an env value must not be split into a separate entry.
+    expect(firstSecretEnvEntry("ALLOWED_ORIGINS=a.com,GITHUB_TOKEN=ghp_AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHHIIII")).toBeNull();
+  });
+});
+
+describe("CreateSandboxDialog bug fixes", () => {
+  it("keeps focus on a manual kit argument input while typing its name", async () => {
+    renderDialog();
+
+    fireEvent.click(screen.getByRole("tab", { name: /Advanced/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Add argument/ }));
+    const nameInput = screen.getByLabelText("Kit argument 1 name") as HTMLInputElement;
+    nameInput.focus();
+    fireEvent.change(nameInput, { target: { value: "r" } });
+    expect(document.activeElement).toBe(nameInput);
+    fireEvent.change(nameInput, { target: { value: "re" } });
+    expect(document.activeElement).toBe(nameInput);
+    expect(nameInput.value).toBe("re");
+  });
+
+  it("keeps existing workspace path when folder picker is canceled", async () => {
+    vi.mocked(api.fsPick).mockResolvedValueOnce({ path: "" });
+    renderDialog();
+
+    const host = screen.getByPlaceholderText("/absolute/host/path") as HTMLInputElement;
+    fireEvent.change(host, { target: { value: "/existing/path" } });
+    fireEvent.click(screen.getByTitle("Choose folder…"));
+
+    await waitFor(() => expect(api.fsPick).toHaveBeenCalled());
+    expect(host.value).toBe("/existing/path");
+  });
+
+  it("resets agent back to claude when closed and reopened", async () => {
+    vi.mocked(api.kitItems).mockResolvedValue(kitItems);
+    const { rerender } = renderDialog();
+
+    fireEvent.click(await screen.findByLabelText(/^Agent/));
+    fireEvent.click(await screen.findByRole("option", { name: /Go Agent Kit/ }));
+    expect(screen.getByLabelText(/^Agent/).textContent).toContain("Go Agent Kit");
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    rerender(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <MemoryRouter>
+          <ToastProvider>
+            <CreateSandboxDialog open onClose={() => {}} />
+          </ToastProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    expect(screen.getByLabelText(/^Agent/).textContent).toContain("claude");
+  });
+
+  it("splits env, kits, and env_files only on newlines (preserving commas)", async () => {
+    vi.mocked(api.createSandbox).mockClear();
+    renderDialog();
+
+    fireEvent.change(screen.getByLabelText(/^Kit mixins/), {
+      target: { value: "git+https://example.com/kit#a=1,2\ngit+https://example.com/kit2" },
+    });
+    fireEvent.click(screen.getByRole("tab", { name: /Options/ }));
+    fireEvent.change(screen.getByLabelText(/^Environment/), {
+      target: { value: "HOSTS=a.com,b.com\nMODE=dev" },
+    });
+    fireEvent.click(screen.getByRole("tab", { name: /Advanced/ }));
+    fireEvent.change(screen.getByLabelText(/^Environment files/), {
+      target: { value: "/tmp/a,b.env\n/tmp/c.env" },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    await waitFor(() => {
+      expect(api.createSandbox).toHaveBeenCalledWith(
+        expect.objectContaining({
+          kits: ["git+https://example.com/kit#a=1,2", "git+https://example.com/kit2"],
+          env: ["HOSTS=a.com,b.com", "MODE=dev"],
+          env_files: ["/tmp/a,b.env", "/tmp/c.env"],
+        }),
+      );
+    });
+  });
+
+  it("marks create job as error instead of stuck running when createSandbox rejects", async () => {
+    vi.mocked(api.createSandbox).mockRejectedValueOnce(new Error("daemon boom"));
+    renderDialog();
+
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    expect(await screen.findByText("Creation failed.")).toBeDefined();
+    expect(screen.queryByText("Creating the sandbox…")).toBeNull();
+    expect(screen.getAllByText(/Create failed/)).toHaveLength(1);
   });
 });

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { cn } from "@/lib/cn";
 import { IconCheck, IconCopy } from "@/components/ui/Icons";
 import { OpenInTerminalButton } from "@/components/ui/OpenInTerminalButton";
@@ -13,6 +13,16 @@ export function CopyButton({
   className?: string;
 }) {
   const [copied, setCopied] = useState(false);
+  const timerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+      }
+    };
+  }, []);
+
   return (
     <button
       type="button"
@@ -22,10 +32,17 @@ export function CopyButton({
       )}
       onClick={() => {
         if (!navigator.clipboard) return;
-        void navigator.clipboard.writeText(value).then(() => {
-          setCopied(true);
-          window.setTimeout(() => setCopied(false), 1200);
-        });
+        void navigator.clipboard
+          .writeText(value)
+          .then(() => {
+            setCopied(true);
+            if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+            timerRef.current = window.setTimeout(() => {
+              timerRef.current = null;
+              setCopied(false);
+            }, 1200);
+          })
+          .catch(() => undefined);
       }}
     >
       {copied ? <IconCheck className="size-3 text-success" /> : <IconCopy className="size-3" />}

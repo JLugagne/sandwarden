@@ -6,6 +6,8 @@ const FALLBACK: AppConfig = { terminals: FALLBACK_TERMINALS, notifications: fals
 
 let cache: AppConfig | null = null;
 let inflight: Promise<AppConfig> | null = null;
+let generation = 0;
+let writeQueue: Promise<unknown> = Promise.resolve();
 const listeners = new Set<(config: AppConfig) => void>();
 
 function normalize(config: AppConfig | null | undefined): AppConfig {
@@ -31,13 +33,15 @@ export function cachedConfig(): AppConfig {
 export function loadConfig(): Promise<AppConfig> {
   if (cache) return Promise.resolve(cache);
   if (!inflight) {
+    const gen = generation;
     inflight = Promise.resolve()
       .then(() => api.getConfig())
       .then((config) => {
+        if (gen !== generation) return cachedConfig();
         cache = normalize(config);
         return cache;
       })
-      .catch(() => FALLBACK)
+      .catch(() => (gen !== generation ? cachedConfig() : FALLBACK))
       .finally(() => {
         inflight = null;
       });
@@ -47,29 +51,42 @@ export function loadConfig(): Promise<AppConfig> {
 
 /** Seeds the cache with a config already fetched through React Query. */
 export function primeConfig(config: AppConfig): void {
+  generation += 1;
   cache = normalize(config);
   emit();
 }
 
 /**
- * Merges a patch into the config and persists the whole file. It rejects
- * without writing when the saved config cannot be read, so the fallback never
- * overwrites real preferences, and restores the previous value when the save
- * fails. Resolves to the persisted configuration.
+ * Merges a patch into the config and persists the whole file. Writes are
+ * serialized so concurrent updates never overwrite each other or blindly roll
+ * back a newer successful write. It rejects without writing when the saved
+ * config cannot be read, so the fallback never overwrites real preferences,
+ * and restores the previous value only if no newer write superseded it.
  */
-export async function updateConfig(patch: Partial<AppConfig>): Promise<AppConfig> {
-  const base = cache ?? normalize(await api.getConfig());
-  const next = { ...base, ...patch };
-  cache = next;
-  emit();
-  try {
-    await api.setConfig(next);
-  } catch (error) {
-    cache = base;
+export function updateConfig(patch: Partial<AppConfig>): Promise<AppConfig> {
+  const run = async (): Promise<AppConfig> => {
+    const base = cache ?? normalize(await api.getConfig());
+    const next = { ...base, ...patch };
+    const gen = ++generation;
+    cache = next;
     emit();
-    throw error;
-  }
-  return next;
+    try {
+      await api.setConfig(next);
+    } catch (error) {
+      if (gen === generation) {
+        cache = base;
+        emit();
+      }
+      throw error;
+    }
+    return next;
+  };
+  const result = writeQueue.then(run, run);
+  writeQueue = result.then(
+    () => undefined,
+    () => undefined,
+  );
+  return result;
 }
 
 export function subscribeConfig(listener: (config: AppConfig) => void): () => void {
@@ -81,6 +98,8 @@ export function subscribeConfig(listener: (config: AppConfig) => void): () => vo
 export function resetConfigCacheForTests(): void {
   cache = null;
   inflight = null;
+  generation = 0;
+  writeQueue = Promise.resolve();
   listeners.clear();
 }
 

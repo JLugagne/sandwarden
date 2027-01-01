@@ -28,6 +28,7 @@ type fakeDaemon struct {
 	actions   []sbx.PolicyAction
 	nextRule  int
 	scopes    map[string]string
+	createLog string
 }
 
 // shortTempDir keeps unix socket paths inside the 104-byte limit macOS enforces.
@@ -62,6 +63,7 @@ func (f *fakeDaemon) handler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		f.requests = append(f.requests, r.Method+" "+r.URL.RequestURI())
+		f.syncCreatesLocked()
 		f.mu.Unlock()
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/sandbox":
@@ -153,6 +155,26 @@ func (f *fakeDaemon) removeRule(action sbx.PolicyAction) map[string]any {
 	return map[string]any{"action": action.Action, "id": action.ID, "sandbox_id": action.SandboxID}
 }
 
+// syncCreatesLocked reflects successful fake `sbx create` calls in the daemon
+// state so post-create convergence sees the sandbox the CLI created.
+func (f *fakeDaemon) syncCreatesLocked() {
+	if f.createLog == "" {
+		return
+	}
+	raw, err := os.ReadFile(f.createLog)
+	if err != nil {
+		return
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		fields := strings.Fields(line)
+		for i := 0; i+1 < len(fields); i++ {
+			if fields[i] == "--name" && fields[i+1] != "" {
+				f.sandboxes[fields[i+1]] = true
+			}
+		}
+	}
+}
+
 func (f *fakeDaemon) called(method, path string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -184,6 +206,9 @@ func newFakeSbx(t *testing.T) string {
 	}
 	script := `#!/bin/sh
 printf '%s\n' "$*" >> "$SBX_STUB_LOG"
+if [ "$1" = "create" ] && [ -n "${SBX_STUB_CREATES:-}" ]; then
+  printf '%s\n' "$*" >> "$SBX_STUB_CREATES"
+fi
 if [ "$1" = "version" ]; then
   if [ "$2" = "--json" ]; then
     printf '{"client":{"version":"%s"}' "${FAKE_SBX_VERSION:-}"
@@ -254,7 +279,10 @@ func newCLIEnv(t *testing.T, running ...string) *cliEnv {
 	t.Setenv("XDG_DATA_HOME", filepath.Join(t.TempDir(), "data"))
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(t.TempDir(), "xdg-config"))
 	t.Setenv("XDG_STATE_HOME", filepath.Join(t.TempDir(), "xdg-state"))
+	createLog := filepath.Join(t.TempDir(), "creates.log")
+	t.Setenv("SBX_STUB_CREATES", createLog)
 	daemon := newFakeDaemon(t, running...)
+	daemon.createLog = createLog
 	return &cliEnv{
 		opts: Options{
 			Socket:    daemon.socket,

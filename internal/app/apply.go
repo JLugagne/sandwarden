@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -132,10 +133,13 @@ func (a *App) applyLocked(ctx context.Context, name string) (ApplyReport, error)
 // retrying while the VM comes up.
 func (a *App) applyWhenReady(ctx context.Context, name string) {
 	for attempt := 0; attempt < 20; attempt++ {
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || a.isStopping(name) {
 			return
 		}
 		if info, err := a.Sbx.InspectSandbox(ctx, name); err == nil && info.Running() {
+			if ctx.Err() != nil || a.isStopping(name) {
+				return
+			}
 			if _, err := a.Apply(ctx, name); err == nil {
 				return
 			}
@@ -288,21 +292,40 @@ func (a *App) CreateOptionsFromConfig(s *fleet.Sandbox) sbx.CreateOptions {
 // RecreateSandbox deletes a sandbox from the daemon (keeping its files) and
 // creates it again from the config directory, then converges it.
 func (a *App) RecreateSandbox(ctx context.Context, name string, w io.Writer) error {
-	s, ok := a.Fleet.SandboxByName(name)
-	if !ok {
-		return fmt.Errorf("no configuration found for sandbox %q", name)
-	}
-	opts := a.CreateOptionsFromConfig(s)
-	if err := a.checkCreateFeatures(ctx, opts); err != nil {
+	var s *fleet.Sandbox
+	if err := a.withFleetLock(func() error {
+		var ok bool
+		s, ok = a.Fleet.SandboxByName(name)
+		if !ok {
+			return fmt.Errorf("no configuration found for sandbox %q", name)
+		}
+		return nil
+	}); err != nil {
 		return err
 	}
+	opts := a.CreateOptionsFromConfig(s)
 	if sandboxIncomplete(s) {
 		fmt.Fprintln(w, incompleteRecreateWarning(name))
 	}
+	if _, err := opts.Args(); err != nil {
+		return err
+	}
+	if err := a.checkCreateFeatures(ctx, opts); err != nil {
+		return err
+	}
 	if _, err := a.Sbx.InspectSandbox(ctx, name); err == nil {
 		fmt.Fprintf(w, "removing sandbox %s (its config is kept)\n", name)
-		if err := a.Sbx.DeleteSandbox(ctx, name, true); err != nil {
+		delCtx, cancel := context.WithTimeout(ctx, deleteSandboxTimeout)
+		err := a.Sbx.DeleteSandbox(delCtx, name, true)
+		cancel()
+		if err != nil {
+			if errors.Is(err, context.DeadlineExceeded) {
+				return fmt.Errorf("sandboxd did not answer the delete of %q within %s; it may be stuck, restart it with `sbx daemon restart`: %w", name, deleteSandboxTimeout, err)
+			}
 			return err
+		}
+		if err := a.Store.ClearAppliedForSandbox(ctx, name); err != nil {
+			return fmt.Errorf("clear applied rules: %w", err)
 		}
 	}
 	fmt.Fprintf(w, "creating sandbox %s from %s\n", name, s.Dir)
@@ -319,6 +342,21 @@ func (a *App) RecreateSandbox(ctx context.Context, name string, w io.Writer) err
 	}
 	report.Print(w)
 	return nil
+}
+
+// workspaceHostPath strips optional :ro and :target suffixes from a
+// PATH[:TARGET][:ro] workspace entry so drift compares host paths.
+func workspaceHostPath(raw string) string {
+	value := strings.TrimSpace(raw)
+	value = strings.TrimSpace(strings.TrimSuffix(value, ":ro"))
+	searchFrom := 0
+	if len(value) >= 3 && value[1] == ':' && ((value[0] >= 'a' && value[0] <= 'z') || (value[0] >= 'A' && value[0] <= 'Z')) && (value[2] == '\\' || value[2] == '/') {
+		searchFrom = 2
+	}
+	if idx := strings.IndexByte(value[searchFrom:], ':'); idx >= 0 {
+		value = strings.TrimSpace(value[:searchFrom+idx])
+	}
+	return value
 }
 
 // createDrift lists the create-time fields that no longer match the daemon;
@@ -343,7 +381,7 @@ func (a *App) createDrift(ctx context.Context, s *fleet.Sandbox) []string {
 			live[w.Dir] = true
 		}
 		for _, want := range c.Workspaces {
-			if !live[strings.TrimSuffix(want, ":ro")] {
+			if !live[workspaceHostPath(want)] {
 				drift = append(drift, fmt.Sprintf("workspace %q is not mounted", want))
 			}
 		}
@@ -450,7 +488,8 @@ func (a *App) StartRecreateJob(name, jobID string) string {
 }
 
 // CreateSandbox runs `sbx create` synchronously, writes the new sandbox's
-// config directory and converges it.
+// config directory and converges it. Failures after creation are combined and
+// returned so a requested policy or convergence never fails open silently.
 func (a *App) CreateSandbox(ctx context.Context, req CreateRequest, w io.Writer) error {
 	if err := a.checkCreateEnvSecrets(req); err != nil {
 		return err
@@ -458,41 +497,59 @@ func (a *App) CreateSandbox(ctx context.Context, req CreateRequest, w io.Writer)
 	if err := a.checkCreateFeatures(ctx, req.Opts); err != nil {
 		return err
 	}
-	before := a.sandboxNameSet(ctx)
+	name := strings.TrimSpace(req.Opts.Name)
+	var before map[string]bool
+	if name == "" {
+		var err error
+		before, err = a.sandboxNameSet(ctx)
+		if err != nil {
+			return fmt.Errorf("list sandboxes before create: %w", err)
+		}
+	}
 	if err := a.Sbx.CreateSandbox(ctx, req.Opts, w); err != nil {
 		return err
 	}
 	a.Notify(TopicSandboxes)
-	name := strings.TrimSpace(req.Opts.Name)
 	if name == "" {
 		name = a.findNewSandbox(ctx, before)
 	}
 	if name == "" {
-		fmt.Fprintln(w, "config: could not identify the new sandbox; its settings were not saved")
-		return nil
+		err := errors.New("could not identify the new sandbox; its settings were not saved")
+		fmt.Fprintf(w, "config: %v\n", err)
+		return err
 	}
+	var errs []error
 	if err := a.withFleetLock(func() error {
 		_, err := a.recordCreatedSandbox(name, req)
 		return err
 	}); err != nil {
 		fmt.Fprintf(w, "config: %v\n", err)
-		return nil
+		errs = append(errs, fmt.Errorf("config: %w", err))
+	} else {
+		fmt.Fprintf(w, "config: saved %s\n", a.sandboxConfigPath(name))
 	}
-	fmt.Fprintf(w, "config: saved %s\n", a.sandboxConfigPath(name))
-	if policy, err := sbx.ParseNetworkPolicy(string(req.Opts.NetworkPolicy)); err == nil && policy != "" {
+	if err := a.Store.ClearAppliedForSandbox(ctx, name); err != nil {
+		errs = append(errs, fmt.Errorf("clear applied rules: %w", err))
+	}
+	if policy, err := sbx.ParseNetworkPolicy(string(req.Opts.NetworkPolicy)); err != nil {
+		fmt.Fprintf(w, "network policy: %v\n", err)
+		errs = append(errs, fmt.Errorf("network policy: %w", err))
+	} else if policy != "" {
 		if err := a.applyNetworkPolicy(ctx, name, policy); err != nil {
 			fmt.Fprintf(w, "network policy: %v\n", err)
-			return nil
+			errs = append(errs, fmt.Errorf("network policy: %w", err))
+		} else {
+			fmt.Fprintf(w, "network policy: %s\n", policy)
 		}
-		fmt.Fprintf(w, "network policy: %s\n", policy)
 	}
 	report, err := a.Apply(ctx, name)
 	if err != nil {
 		fmt.Fprintf(w, "apply: %v\n", err)
-		return nil
+		errs = append(errs, fmt.Errorf("apply: %w", err))
+	} else {
+		report.Print(w)
 	}
-	report.Print(w)
-	return nil
+	return errors.Join(errs...)
 }
 
 // applyNetworkPolicy applies the sandbox-scoped preset override chosen at
@@ -533,7 +590,16 @@ func (a *App) waitAndApply(ctx context.Context, name string) (ApplyReport, error
 		if ctx.Err() != nil {
 			return ApplyReport{}, ctx.Err()
 		}
+		if a.isStopping(name) {
+			return ApplyReport{}, fmt.Errorf("sandbox %q is stopping", name)
+		}
 		if info, err := a.Sbx.InspectSandbox(ctx, name); err == nil && info.Running() {
+			if ctx.Err() != nil {
+				return ApplyReport{}, ctx.Err()
+			}
+			if a.isStopping(name) {
+				return ApplyReport{}, fmt.Errorf("sandbox %q is stopping", name)
+			}
 			report, err := a.Apply(ctx, name)
 			if err == nil {
 				return report, nil

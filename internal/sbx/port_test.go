@@ -15,7 +15,7 @@ func TestListPortsArray(t *testing.T) {
 		t.Fatalf("unexpected ports: %+v", ports)
 	}
 	calls := stubCalls(t, logPath)
-	if len(calls) != 1 || calls[0] != "port ls box --json" {
+	if len(calls) != 1 || calls[0] != "port ls --json -- box" {
 		t.Fatalf("unexpected calls: %v", calls)
 	}
 }
@@ -44,8 +44,8 @@ func TestPublishAndUnpublishPorts(t *testing.T) {
 
 	calls := stubCalls(t, logPath)
 	want := []string{
-		"port publish box 3000:8080 9090/udp",
-		"port unpublish box 3000:8080",
+		"port publish -- box 3000:8080 9090/udp",
+		"port unpublish -- box 3000:8080",
 	}
 	if len(calls) != len(want) {
 		t.Fatalf("expected %d calls, got %v", len(want), calls)

@@ -2,6 +2,7 @@ package sbx
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -247,31 +248,64 @@ func (c *Client) RefreshVersions(ctx context.Context) (Versions, error) {
 }
 
 // loadVersions runs `sbx version --json`, falling back to plain `sbx version`
-// when the installed sbx predates the flag, and stores the result with its
-// timestamp.
+// only when the installed sbx does not support --json, and stores the result
+// with its timestamp if ResetVersionCache has not bumped the generation meanwhile.
 func (c *Client) loadVersions(ctx context.Context) (Versions, error) {
-	raw, err := c.runCLI(ctx, nil, nil, "version", "--json")
+	c.versionMu.Lock()
+	gen := c.versionGen
+	c.versionMu.Unlock()
+
+	stdout, stderr, err := c.runCLIStreams(ctx, nil, nil, "version", "--json")
 	if err == nil {
-		if vs, ok := parseVersionJSON(raw); ok {
-			c.storeVersions(vs)
-			return vs, nil
+		vs, ok := parseVersionJSON(stdout)
+		if !ok {
+			return Versions{}, errors.New("decode sbx version --json output")
+		}
+		c.storeVersions(gen, vs)
+		return vs, nil
+	} else {
+		if ctx.Err() != nil {
+			return Versions{}, ctx.Err()
+		}
+		if errors.Is(err, ErrDaemonRestartRequired) || !isUnsupportedFlagError(err, stderr) {
+			return Versions{}, err
 		}
 	}
-	rawText, textErr := c.runCLI(ctx, nil, nil, "version")
+	rawText, _, textErr := c.runCLIStreams(ctx, nil, nil, "version")
 	if textErr != nil {
 		return Versions{Client: Version{Raw: strings.TrimSpace(rawText)}}, textErr
 	}
 	vs := Versions{Client: ParseVersion(rawText)}
-	c.storeVersions(vs)
+	c.storeVersions(gen, vs)
 	return vs, nil
 }
 
-// storeVersions caches the parsed result with its timestamp.
-func (c *Client) storeVersions(vs Versions) {
+func isUnsupportedFlagError(err error, stderr string) bool {
+	msg := strings.ToLower(combineOutput(stderr, err.Error()))
+	for _, needle := range []string{
+		"unknown flag",
+		"unknown shorthand flag",
+		"flag provided but not defined",
+		"unrecognized option",
+		"invalid option",
+		"unexpected argument",
+	} {
+		if strings.Contains(msg, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+// storeVersions caches the parsed result if gen matches the current cache
+// generation (preventing a stale in-flight read from overwriting a reset).
+func (c *Client) storeVersions(gen uint64, vs Versions) {
 	c.versionMu.Lock()
-	c.versions = vs
-	c.versionAt = c.clock()
-	c.versionLoaded = true
+	if c.versionGen == gen {
+		c.versions = vs
+		c.versionAt = c.clock()
+		c.versionLoaded = true
+	}
 	c.versionMu.Unlock()
 }
 
@@ -279,6 +313,7 @@ func (c *Client) storeVersions(vs Versions) {
 // re-reads it. Use it after upgrading sbx while the process stays alive.
 func (c *Client) ResetVersionCache() {
 	c.versionMu.Lock()
+	c.versionGen++
 	c.versions = Versions{}
 	c.versionAt = time.Time{}
 	c.versionLoaded = false

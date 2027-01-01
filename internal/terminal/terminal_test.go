@@ -88,11 +88,11 @@ func TestShellCommandKeepsTerminalOpen(t *testing.T) {
 	t.Setenv("SHELL", "/bin/bash")
 
 	got := shellCommand("/tmp/it's here", "sbx shell box")
-	want := `cd '/tmp/it'\''s here' && sbx shell box; exec /bin/bash -l`
+	want := `cd -- '/tmp/it'\''s here' && sbx shell box; exec /bin/bash -l`
 	if got != want {
 		t.Fatalf("shellCommand:\n got %q\nwant %q", got, want)
 	}
-	if got := shellCommand("/srv/work", ""); got != "cd /srv/work; exec /bin/bash -l" {
+	if got := shellCommand("/srv/work", ""); got != "cd -- /srv/work; exec /bin/bash -l" {
 		t.Fatalf("empty command: %q", got)
 	}
 	if got := shellCommand("", ""); got != "exec /bin/bash -l" {
@@ -170,7 +170,7 @@ func TestLaunchRunsDetachedTerminal(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 
-	want := []string{"-e", "/bin/bash", "-l", "-c", "cd /srv/work && sbx shell box; exec /bin/bash -l"}
+	want := []string{"-e", "/bin/bash", "-l", "-c", "cd -- /srv/work && sbx shell box; exec /bin/bash -l"}
 	if !slices.Equal(lines, want) {
 		t.Fatalf("argv:\n got %q\nwant %q", lines, want)
 	}
@@ -179,5 +179,56 @@ func TestLaunchRunsDetachedTerminal(t *testing.T) {
 func TestLaunchUnknownTerminal(t *testing.T) {
 	if err := Launch("nope", "/tmp", "true"); err == nil {
 		t.Fatal("expected an error for an unknown terminal")
+	}
+}
+
+func TestShellLineQuotesShellPath(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "my bin")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	sh := filepath.Join(dir, "bash")
+	if err := os.WriteFile(sh, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatalf("write fake shell: %v", err)
+	}
+	t.Setenv("SHELL", sh)
+
+	got := shellLine("echo hi")
+	want := "'" + sh + "' -l -c 'echo hi'"
+	if got != want {
+		t.Fatalf("shellLine:\n got %q\nwant %q", got, want)
+	}
+}
+
+func TestBuildArgsGuardsFlagLikeDir(t *testing.T) {
+	t.Setenv("SHELL", "/bin/bash")
+	sp, ok := specFor("konsole")
+	if !ok {
+		t.Fatal("missing konsole spec")
+	}
+	argv := buildArgs(sp, "konsole", "--command=evil", "true")
+	// argv[0]=konsole, argv[1]=--workdir, argv[2]=<dir>
+	if len(argv) < 3 {
+		t.Fatalf("unexpected argv: %q", argv)
+	}
+	if strings.HasPrefix(argv[2], "-") {
+		t.Fatalf("flag-like dir was not guarded: %q", argv[2])
+	}
+}
+
+func TestQuoteEscapesCRAndCaret(t *testing.T) {
+	if got := quote("a\rb"); got != "'a\rb'" {
+		t.Fatalf("quote CR = %q, want %q", got, "'a\rb'")
+	}
+	if got := quote("foo^bar"); got != "'foo^bar'" {
+		t.Fatalf("quote caret = %q, want %q", got, "'foo^bar'")
+	}
+}
+
+func TestEscapeScriptPreservesNewlines(t *testing.T) {
+	got := escapeScript("first\nsecond")
+	want := `first" & linefeed & "second`
+	if got != want {
+		t.Fatalf("escapeScript = %q, want %q", got, want)
 	}
 }

@@ -44,6 +44,17 @@ func TestCheckoutClonesAndSwitchesRefs(t *testing.T) {
 		t.Fatalf("checkout refs/tags/v1: %v", err)
 	}
 
+	if err := Checkout(context.Background(), checkout, "file://"+src, "v1-annotated", AuthPublic); err != nil {
+		t.Fatalf("checkout annotated tag v1-annotated: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(checkout, "feature.txt")); !os.IsNotExist(err) {
+		t.Fatalf("annotated tag checkout should not carry feature.txt, got %v", err)
+	}
+
+	if err := Checkout(context.Background(), checkout, "file://"+src, "refs/tags/v1-annotated", AuthPublic); err != nil {
+		t.Fatalf("checkout refs/tags/v1-annotated: %v", err)
+	}
+
 	if err := Checkout(context.Background(), checkout, "file://"+src, "refs/heads/feature", AuthPublic); err != nil {
 		t.Fatalf("checkout refs/heads/feature: %v", err)
 	}
@@ -142,6 +153,12 @@ func newSourceRepo(t *testing.T) (string, plumbing.Hash) {
 	if _, err := repo.CreateTag("v1", first, nil); err != nil {
 		t.Fatalf("tag: %v", err)
 	}
+	if _, err := repo.CreateTag("v1-annotated", first, &git.CreateTagOptions{
+		Tagger:  &object.Signature{Name: "Test", Email: "test@example.com", When: time.Now()},
+		Message: "annotated v1",
+	}); err != nil {
+		t.Fatalf("annotated tag: %v", err)
+	}
 	if err := worktree.Checkout(&git.CheckoutOptions{Branch: plumbing.NewBranchReferenceName("feature"), Create: true}); err != nil {
 		t.Fatalf("checkout feature: %v", err)
 	}
@@ -168,12 +185,33 @@ func TestCheckoutRejectsSSHAuthOverHTTP(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
-	err := Checkout(ctx, t.TempDir(), "https://example.invalid/repo.git", "", AuthSSH)
-	if err == nil {
-		t.Fatal("expected an error for ssh auth against an http(s) url")
+	for _, u := range []string{"https://example.invalid/repo.git", "HTTPS://example.invalid/repo.git", "HTTP://example.invalid/repo.git"} {
+		err := Checkout(ctx, t.TempDir(), u, "", AuthSSH)
+		if err == nil {
+			t.Fatalf("expected an error for ssh auth against %s", u)
+		}
+		if !strings.Contains(err.Error(), "ssh:// or git@host:path") {
+			t.Fatalf("expected a clear ssh/url mismatch error for %s, got %v", u, err)
+		}
 	}
-	if !strings.Contains(err.Error(), "ssh") || !strings.Contains(err.Error(), "https://") {
-		t.Fatalf("expected a clear ssh/url mismatch error, got %v", err)
+}
+
+func TestCheckoutTrailingSlashAndConcurrent(t *testing.T) {
+	src, _ := newSourceRepo(t)
+	checkout := filepath.Join(t.TempDir(), "store") + string(os.PathSeparator)
+	errCh := make(chan error, 4)
+	for range 4 {
+		go func() {
+			errCh <- Checkout(context.Background(), checkout, "file://"+src, "", AuthPublic)
+		}()
+	}
+	for range 4 {
+		if err := <-errCh; err != nil {
+			t.Fatalf("concurrent checkout failed: %v", err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Clean(checkout), "skills", "demo", "SKILL.md")); err != nil {
+		t.Fatalf("expected cloned content: %v", err)
 	}
 }
 
@@ -190,10 +228,11 @@ func TestSSHAuthUsesDefaultKey(t *testing.T) {
 	t.Setenv("HOME", home)
 	writeTestRSAKey(t, filepath.Join(home, ".ssh", "id_rsa"))
 
-	method, err := sshAuth("git@code.example.test:team/repo.git")
+	method, closeAuth, err := sshAuth("git@code.example.test:team/repo.git")
 	if err != nil {
 		t.Fatalf("ssh auth: %v", err)
 	}
+	defer closeAuth()
 	if method == nil {
 		t.Fatal("expected an auth method")
 	}
@@ -214,10 +253,11 @@ func TestAgentAuthFallsBackToXDGRuntimeSocket(t *testing.T) {
 	}
 	serveAgent(t, keyring, filepath.Join(runtimeDir, "ssh-agent.socket"))
 
-	signers, err := agentSigners()
+	signers, closeAgent, err := agentSigners()
 	if err != nil {
 		t.Fatalf("agent signers: %v", err)
 	}
+	defer closeAgent()
 	if len(signers) != 1 {
 		t.Fatalf("expected the agent's key to be offered, got %d signers", len(signers))
 	}
@@ -227,7 +267,8 @@ func TestAgentAuthNoneAvailable(t *testing.T) {
 	t.Setenv("SSH_AUTH_SOCK", "")
 	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
 
-	if _, err := agentSigners(); err == nil {
+	if _, closeAgent, err := agentSigners(); err == nil {
+		closeAgent()
 		t.Fatal("expected an error when no agent socket is reachable")
 	}
 }
@@ -266,7 +307,8 @@ func TestSSHAuthWithoutKeysFails(t *testing.T) {
 	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
 	t.Setenv("HOME", t.TempDir())
 
-	if _, err := sshAuth("git@code.example.test:team/repo.git"); err == nil {
+	if _, closeAuth, err := sshAuth("git@code.example.test:team/repo.git"); err == nil {
+		closeAuth()
 		t.Fatal("expected an error when no key is available")
 	}
 }
@@ -278,10 +320,11 @@ func TestSSHAuthOffersEveryDefaultKey(t *testing.T) {
 	writeTestRSAKey(t, filepath.Join(home, ".ssh", "id_rsa"))
 	writeTestEd25519Key(t, filepath.Join(home, ".ssh", "id_ed25519"))
 
-	method, err := sshAuth("git@code.example.test:team/repo.git")
+	method, closeAuth, err := sshAuth("git@code.example.test:team/repo.git")
 	if err != nil {
 		t.Fatalf("ssh auth: %v", err)
 	}
+	defer closeAuth()
 	cb, ok := method.(*ssh.PublicKeysCallback)
 	if !ok {
 		t.Fatalf("expected every default key to be offered to the server in one attempt, got %T", method)

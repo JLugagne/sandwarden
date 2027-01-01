@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "@/components/Toaster";
 import { api } from "@/api/client";
+import { primeConfig, resetConfigCacheForTests } from "@/lib/config";
 import { CommandLine } from "./CopyButton";
 
 vi.mock("@/api/client", () => ({
@@ -19,6 +20,7 @@ vi.mock("@/api/client", () => ({
 
 afterEach(() => {
   cleanup();
+  resetConfigCacheForTests();
   vi.clearAllMocks();
 });
 
@@ -74,5 +76,18 @@ describe("open in terminal", () => {
 
     expect(screen.queryByRole("button", { name: "Open" })).toBeNull();
     expect(screen.getByRole("button", { name: "Copy" })).toBeTruthy();
+  });
+
+  it("updates default terminal immediately when config changes", async () => {
+    renderCommandLine("/srv/work");
+
+    const open = (await screen.findByRole("button", { name: "Open" })) as HTMLButtonElement;
+    await waitFor(() => expect(open.getAttribute("title")).toBe("Open in Terminal"));
+
+    act(() => {
+      primeConfig({ terminals: { enabled: ["terminal", "kitty"], default: "kitty" }, notifications: false });
+    });
+
+    await waitFor(() => expect(open.getAttribute("title")).toBe("Open in kitty"));
   });
 });

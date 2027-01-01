@@ -196,7 +196,7 @@ describe("TrafficReview", () => {
     );
   });
 
-  it("scopes allow to the viewed sandbox without deleting a global deny rule", async () => {
+  it("disables Allow for synthetic global deny rules inside a sandbox-scoped view", async () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
       <QueryClientProvider client={queryClient}>
@@ -227,12 +227,11 @@ describe("TrafficReview", () => {
     );
 
     const row = screen.getByText("ads.test").closest("tr") as HTMLTableRowElement;
-    fireEvent.click(within(row).getByRole("button", { name: "Allow" }));
-
-    await waitFor(() =>
-      expect(api.policyAction).toHaveBeenCalledWith({ action: "allow", resources: ["ads.test"], sandbox_id: "box" }),
-    );
-    expect(api.policyAction).toHaveBeenCalledTimes(1);
+    const allowBtn = within(row).getByRole("button", { name: "Allow" }) as HTMLButtonElement;
+    expect(allowBtn.disabled).toBe(true);
+    expect(allowBtn.getAttribute("title")).toMatch(/global Traffic page/i);
+    fireEvent.click(allowBtn);
+    expect(api.policyAction).not.toHaveBeenCalled();
   });
 
   it("aborts the override when removing a conflicting exact rule fails", async () => {

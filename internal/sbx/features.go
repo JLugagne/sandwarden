@@ -198,5 +198,9 @@ func workspaceHasTarget(workspace string) bool {
 	if strings.HasSuffix(value, ":ro") {
 		value = strings.TrimSpace(strings.TrimSuffix(value, ":ro"))
 	}
-	return strings.Contains(value, ":")
+	_, target, ok := strings.Cut(value, ":")
+	if !ok {
+		return false
+	}
+	return strings.TrimSpace(target) != ""
 }

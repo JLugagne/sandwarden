@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -139,5 +140,82 @@ func TestSocketPathEnvOverride(t *testing.T) {
 	t.Setenv(envSocketPath, "/custom/socket.sock")
 	if got := SocketPath(); got != "/custom/socket.sock" {
 		t.Fatalf("expected env override, got %q", got)
+	}
+}
+
+func TestClientSocketPath(t *testing.T) {
+	c := New("/tmp/my-sandboxd.sock")
+	if got := c.SocketPath(); got != "/tmp/my-sandboxd.sock" {
+		t.Fatalf("Client.SocketPath() = %q, want /tmp/my-sandboxd.sock", got)
+	}
+	t.Setenv(envSocketPath, "/tmp/env-sandboxd.sock")
+	var zero Client
+	if got := zero.SocketPath(); got != "/tmp/env-sandboxd.sock" {
+		t.Fatalf("zero Client.SocketPath() = %q, want /tmp/env-sandboxd.sock", got)
+	}
+}
+
+func TestClientSeparateHTTPTransports(t *testing.T) {
+	c := New("/tmp/sandboxd.sock")
+	tr, ok := c.http.Transport.(*http.Transport)
+	if !ok || tr.ResponseHeaderTimeout <= 0 {
+		t.Fatalf("expected non-streaming transport to set ResponseHeaderTimeout, got %#v", c.http.Transport)
+	}
+	streamTr, ok := c.streamHTTP.Transport.(*http.Transport)
+	if !ok || streamTr.ResponseHeaderTimeout != 0 {
+		t.Fatalf("expected streaming transport to have no ResponseHeaderTimeout, got %#v", c.streamHTTP)
+	}
+}
+
+func TestCLICommandSetsProcessGroup(t *testing.T) {
+	cmd := cliCommand(context.Background(), "version")
+	if cmd.SysProcAttr == nil || !cmd.SysProcAttr.Setpgid {
+		t.Fatalf("expected Setpgid=true on cliCommand, got %#v", cmd.SysProcAttr)
+	}
+}
+
+func TestRunCLIJSONIgnoresStderrJSON(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "sbx")
+	script := "#!/bin/sh\n" +
+		"echo '{\"warn\":\"stderr noise\"}' 1>&2\n" +
+		"echo '{\"workspace\":\"/real\"}'\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatalf("write stub: %v", err)
+	}
+	t.Setenv(envBinary, bin)
+
+	detail, err := New("/nonexistent.sock").InspectDetail(context.Background(), "box")
+	if err != nil {
+		t.Fatalf("InspectDetail: %v", err)
+	}
+	if detail.Workspace != "/real" {
+		t.Fatalf("workspace = %q, want /real (stderr JSON leaked into decoding)", detail.Workspace)
+	}
+}
+
+func TestStreamEventsLargeLineAndTrailingEOF(t *testing.T) {
+	largePayload := strings.Repeat("x", (1<<20)+128*1024)
+	socket := newUnixServer(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"action":"big","id":"` + largePayload + `","type":"sandbox.lifecycle.updated"}` + "\n"))
+		_, _ = w.Write([]byte(`{"action":"final","id":"tail","type":"sync"}`)) // no trailing newline
+	})
+
+	var events []Event
+	err := New(socket).StreamEvents(context.Background(), nil, func(ev Event) error {
+		events = append(events, ev)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("StreamEvents: %v", err)
+	}
+	if len(events) != 2 {
+		t.Fatalf("expected 2 events (including >1MiB and trailing EOF), got %d", len(events))
+	}
+	if len(events[0].ID) != len(largePayload) {
+		t.Fatalf("large event id len = %d, want %d", len(events[0].ID), len(largePayload))
+	}
+	if events[1].ID != "tail" || events[1].Type != "sync" {
+		t.Fatalf("unexpected trailing event: %+v", events[1])
 	}
 }

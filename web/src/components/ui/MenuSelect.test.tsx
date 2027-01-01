@@ -130,6 +130,34 @@ describe("MenuSelect", () => {
     expect(screen.queryByLabelText("Back to repositories")).toBeNull();
   });
 
+  it("opens directly on the items via keyboard when there is a single repository", () => {
+    render(
+      <MenuSelect
+        groups={[groups[1]]}
+        onChange={() => {}}
+        placeholder="Add a kit from your repositories…"
+        searchPlaceholder="Search kits…"
+      />,
+    );
+
+    fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" });
+
+    expect(screen.getByText("Toolbox")).toBeTruthy();
+    expect(screen.queryByLabelText("Back to repositories")).toBeNull();
+  });
+
+  it("resets query and active group when closed by an outside pointerdown", () => {
+    const { search } = openMenu();
+
+    fireEvent.change(search, { target: { value: "toolbox" } });
+    fireEvent.pointerDown(document.body);
+    expect(screen.queryByLabelText("Search kits…")).toBeNull();
+
+    fireEvent.click(screen.getByRole("combobox"));
+    expect((screen.getByLabelText("Search kits…") as HTMLInputElement).value).toBe("");
+    expect(screen.getByText("sbx-kits-contrib")).toBeTruthy();
+  });
+
   it("anchors each popover to its own trigger with CSS anchor positioning", () => {
     render(
       <div>

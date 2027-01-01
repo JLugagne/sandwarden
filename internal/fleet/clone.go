@@ -1,5 +1,128 @@
 package fleet
 
+import (
+	"reflect"
+
+	"github.com/goccy/go-yaml"
+)
+
+func cloneAny(v any) any {
+	switch val := v.(type) {
+	case nil:
+		return nil
+	case map[string]any:
+		if val == nil {
+			return map[string]any(nil)
+		}
+		cp := make(map[string]any, len(val))
+		for k, item := range val {
+			cp[k] = cloneAny(item)
+		}
+		return cp
+	case map[any]any:
+		if val == nil {
+			return map[any]any(nil)
+		}
+		cp := make(map[any]any, len(val))
+		for k, item := range val {
+			cp[cloneAny(k)] = cloneAny(item)
+		}
+		return cp
+	case []any:
+		if val == nil {
+			return []any(nil)
+		}
+		cp := make([]any, len(val))
+		for i, item := range val {
+			cp[i] = cloneAny(item)
+		}
+		return cp
+	case []string:
+		return append([]string(nil), val...)
+	case yaml.MapSlice:
+		return cloneMapSlice(val)
+	case yaml.MapItem:
+		return yaml.MapItem{Key: cloneAny(val.Key), Value: cloneAny(val.Value)}
+	case SbxenvKitEntry:
+		val.Args = cloneMapSlice(val.Args)
+		return val
+	case *SbxenvKitEntry:
+		if val == nil {
+			return (*SbxenvKitEntry)(nil)
+		}
+		cp := *val
+		cp.Args = cloneMapSlice(val.Args)
+		return &cp
+	default:
+		rv := reflect.ValueOf(v)
+		if !rv.IsValid() {
+			return v
+		}
+		return cloneReflectValue(rv).Interface()
+	}
+}
+
+func cloneReflectValue(rv reflect.Value) reflect.Value {
+	if !rv.IsValid() {
+		return rv
+	}
+	switch rv.Kind() {
+	case reflect.Interface:
+		if rv.IsNil() {
+			return rv
+		}
+		return reflect.ValueOf(cloneAny(rv.Interface()))
+	case reflect.Ptr:
+		if rv.IsNil() {
+			return rv
+		}
+		cp := reflect.New(rv.Type().Elem())
+		cp.Elem().Set(cloneReflectValue(rv.Elem()))
+		return cp
+	case reflect.Map:
+		if rv.IsNil() {
+			return rv
+		}
+		cp := reflect.MakeMapWithSize(rv.Type(), rv.Len())
+		iter := rv.MapRange()
+		for iter.Next() {
+			cp.SetMapIndex(cloneReflectValue(iter.Key()), cloneReflectValue(iter.Value()))
+		}
+		return cp
+	case reflect.Slice:
+		if rv.IsNil() {
+			return rv
+		}
+		cp := reflect.MakeSlice(rv.Type(), rv.Len(), rv.Len())
+		for i := range rv.Len() {
+			cp.Index(i).Set(cloneReflectValue(rv.Index(i)))
+		}
+		return cp
+	case reflect.Array:
+		cp := reflect.New(rv.Type()).Elem()
+		for i := range rv.Len() {
+			cp.Index(i).Set(cloneReflectValue(rv.Index(i)))
+		}
+		return cp
+	default:
+		return rv
+	}
+}
+
+func cloneMapSlice(s yaml.MapSlice) yaml.MapSlice {
+	if s == nil {
+		return nil
+	}
+	cp := make(yaml.MapSlice, len(s))
+	for i, item := range s {
+		cp[i] = yaml.MapItem{
+			Key:   cloneAny(item.Key),
+			Value: cloneAny(item.Value),
+		}
+	}
+	return cp
+}
+
 // Clone returns a deep copy of the spec.
 func (s Spec) Clone() Spec {
 	c := s
@@ -45,11 +168,17 @@ func (s Spec) Clone() Spec {
 		setup.Files = append([]SpecFile(nil), s.Setup.Files...)
 		c.Setup = &setup
 	}
-	c.Credentials = append([]any(nil), s.Credentials...)
+	if s.Credentials != nil {
+		creds := make([]any, len(s.Credentials))
+		for i, item := range s.Credentials {
+			creds[i] = cloneAny(item)
+		}
+		c.Credentials = creds
+	}
 	if s.Arguments != nil {
 		args := make(map[string]any, len(s.Arguments))
 		for k, v := range s.Arguments {
-			args[k] = v
+			args[k] = cloneAny(v)
 		}
 		c.Arguments = args
 	}

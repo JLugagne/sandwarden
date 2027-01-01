@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { classifyTraffic, conflictingExactRules, groupBySandbox, hostMatches, trafficKey } from "@/lib/traffic";
+import { bareHost, classifyTraffic, conflictingExactRules, groupBySandbox, hostMatches, isUrlPathResource, trafficKey } from "@/lib/traffic";
 import type { LogEntry, PolicyRule } from "@/types";
 
 function entry(host: string, vm = "box"): LogEntry {
@@ -31,6 +31,24 @@ describe("hostMatches", () => {
     expect(hostMatches("**.example.com", "cdn.example.com")).toBe(true);
     expect(hostMatches("*", "anything.test")).toBe(true);
     expect(hostMatches("example.com", "notexample.com")).toBe(false);
+  });
+
+  it("preserves unbracketed IPv6 addresses and strips ports only on single-colon or bracketed hosts", () => {
+    expect(bareHost("::1")).toBe("::1");
+    expect(bareHost("2001:db8::1")).toBe("2001:db8::1");
+    expect(bareHost("[::1]:8080")).toBe("[::1]");
+    expect(bareHost("[2001:db8::1]:443")).toBe("[2001:db8::1]");
+    expect(bareHost("127.0.0.1:8080")).toBe("127.0.0.1");
+    expect(bareHost("api.example.com:443")).toBe("api.example.com");
+  });
+});
+
+describe("isUrlPathResource", () => {
+  it("treats a lone trailing slash after the origin as no path", () => {
+    expect(isUrlPathResource("https://api.example.com/")).toBe(false);
+    expect(isUrlPathResource("api.example.com/")).toBe(false);
+    expect(isUrlPathResource("https://api.example.com/admin")).toBe(true);
+    expect(isUrlPathResource("api.example.com/v1")).toBe(true);
   });
 });
 

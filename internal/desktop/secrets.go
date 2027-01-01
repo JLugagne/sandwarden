@@ -2,8 +2,13 @@ package desktop
 
 import "github.com/JLugagne/sandwarden/internal/sbx"
 
-// ListSecrets returns stored and custom secrets for one scope.
+// ListSecrets returns stored and custom secrets for one scope. The UI's
+// "host-only" label maps to the CLI's sentinel; "global" stays distinct from
+// the empty all-scopes value.
 func (d *Desktop) ListSecrets(scope string) (sbx.SecretList, error) {
+	if scope == "host-only" {
+		scope = sbx.SecretScopeHostOnly
+	}
 	return d.app.ListSecrets(d.root, scope)
 }
 

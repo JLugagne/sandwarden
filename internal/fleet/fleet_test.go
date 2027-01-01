@@ -429,3 +429,169 @@ func TestStalenessCoversEveryEntityKind(t *testing.T) {
 		t.Fatalf("a removed file must be reported: %+v", got)
 	}
 }
+
+func TestValidateSlugRejectsTraversalAndSeparators(t *testing.T) {
+	dir := t.TempDir()
+	f, err := Open(dir)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	badSlugs := []string{"", "   ", ".", "..", "../escape", "a/b", `a\b`, "sub/../x"}
+	for _, bad := range badSlugs {
+		if err := f.SaveSandbox(&Sandbox{Slug: bad}); err == nil {
+			t.Errorf("SaveSandbox(%q) should fail", bad)
+		}
+		if err := f.DeleteSandbox(bad); err == nil {
+			t.Errorf("DeleteSandbox(%q) should fail", bad)
+		}
+		if err := f.SaveProfile(&Profile{Slug: bad}); err == nil {
+			t.Errorf("SaveProfile(%q) should fail", bad)
+		}
+		if err := f.DeleteProfile(bad); err == nil {
+			t.Errorf("DeleteProfile(%q) should fail", bad)
+		}
+		if err := f.SaveCache(&Cache{Slug: bad}); err == nil {
+			t.Errorf("SaveCache(%q) should fail", bad)
+		}
+		if err := f.DeleteCache(bad); err == nil {
+			t.Errorf("DeleteCache(%q) should fail", bad)
+		}
+		if err := f.SaveStore(&StoreReg{Kind: StoreKits, Slug: bad, URL: "https://example.com/r"}); err == nil {
+			t.Errorf("SaveStore(%q) should fail", bad)
+		}
+		if err := f.DeleteStore(StoreKits, bad); err == nil {
+			t.Errorf("DeleteStore(%q) should fail", bad)
+		}
+	}
+}
+
+func TestCreateStoreGeneratesUniqueSlug(t *testing.T) {
+	dir := t.TempDir()
+	f, err := Open(dir)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	first, err := f.CreateStore(StoreReg{Kind: StoreKits, Name: "Base Kits", URL: "https://example.com/one"})
+	if err != nil {
+		t.Fatalf("first CreateStore: %v", err)
+	}
+	second, err := f.CreateStore(StoreReg{Kind: StoreKits, Name: "base kits", URL: "https://example.com/two"})
+	if err != nil {
+		t.Fatalf("second CreateStore: %v", err)
+	}
+	if first.Slug != "base-kits" || second.Slug != "base-kits-2" {
+		t.Fatalf("slugs = %q, %q; want base-kits, base-kits-2", first.Slug, second.Slug)
+	}
+	gotFirst, ok := f.Store(StoreKits, first.Slug)
+	if !ok || gotFirst.URL != "https://example.com/one" {
+		t.Fatalf("first store overwritten: %+v", gotFirst)
+	}
+}
+
+func TestCreateDoesNotAliasCallerSlices(t *testing.T) {
+	dir := t.TempDir()
+	f, err := Open(dir)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	spec := NewMixin("")
+	nested := map[string]any{"k": "original"}
+	spec.Arguments = map[string]any{"nested": nested}
+	spec.Credentials = []any{map[string]any{"name": "orig"}}
+	app := SandboxApp{Profiles: []string{"p1"}}
+	sb, err := f.CreateSandbox("alias-box", spec, app)
+	if err != nil {
+		t.Fatalf("CreateSandbox: %v", err)
+	}
+	nested["k"] = "mutated"
+	spec.Credentials[0].(map[string]any)["name"] = "mutated"
+	app.Profiles[0] = "mutated"
+
+	got, ok := f.Sandbox(sb.Slug)
+	if !ok {
+		t.Fatal("sandbox missing")
+	}
+	if got.App.Profiles[0] != "p1" {
+		t.Fatalf("CreateSandbox aliased caller Profiles slice: %v", got.App.Profiles)
+	}
+	if got.Spec.Arguments["nested"].(map[string]any)["k"] != "original" {
+		t.Fatalf("Spec.Clone did not deep-copy nested Arguments map: %v", got.Spec.Arguments)
+	}
+	if got.Spec.Credentials[0].(map[string]any)["name"] != "orig" {
+		t.Fatalf("Spec.Clone did not deep-copy nested Credentials map: %v", got.Spec.Credentials)
+	}
+
+	pSpec := NewMixin("")
+	pNested := map[string]any{"k": "original"}
+	pSpec.Arguments = map[string]any{"nested": pNested}
+	pApp := ProfileApp{Caches: []string{"c1"}}
+	prof, err := f.CreateProfile("alias-prof", pSpec, pApp)
+	if err != nil {
+		t.Fatalf("CreateProfile: %v", err)
+	}
+	pNested["k"] = "mutated"
+	pApp.Caches[0] = "mutated"
+	gotP, _ := f.Profile(prof.Slug)
+	if gotP.App.Caches[0] != "c1" || gotP.Spec.Arguments["nested"].(map[string]any)["k"] != "original" {
+		t.Fatalf("CreateProfile aliased caller data: %+v", gotP)
+	}
+
+	auto := true
+	cache, err := f.CreateCache("alias-cache", CacheApp{HostPath: "/tmp/c", AutoAttach: &auto})
+	if err != nil {
+		t.Fatalf("CreateCache: %v", err)
+	}
+	auto = false
+	gotC, _ := f.Cache(cache.Slug)
+	if !gotC.App.AutoAttaches() {
+		t.Fatalf("CreateCache aliased caller AutoAttach pointer")
+	}
+}
+
+func TestExpandHomeVariants(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Skipf("no home dir: %v", err)
+	}
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"~", home},
+		{"~/work", filepath.Join(home, "work")},
+		{"~:/workspace", home + ":/workspace"},
+		{"~" + string(os.PathSeparator) + "sub", filepath.Join(home, "sub")},
+		{"~other/dir", "~other/dir"},
+	}
+	for _, tc := range cases {
+		if got := ExpandHome(tc.in); got != tc.want {
+			t.Errorf("ExpandHome(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestSandboxWriteRemovesSpecWhenNoLegacyFields(t *testing.T) {
+	dir := t.TempDir()
+	f, err := Open(dir)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	spec := NewMixin("")
+	spec.Description = "legacy field"
+	spec.Requires = &SpecRequires{Agent: "claude"}
+	sb, err := f.CreateSandbox("cleanup-box", spec, SandboxApp{})
+	if err != nil {
+		t.Fatalf("CreateSandbox: %v", err)
+	}
+	specPath := filepath.Join(sb.Dir, specFile)
+	if !fileExists(specPath) {
+		t.Fatal("expected spec.yaml while legacy field is present")
+	}
+	sb.Spec.Description = ""
+	if err := f.SaveSandbox(sb); err != nil {
+		t.Fatalf("SaveSandbox: %v", err)
+	}
+	if fileExists(specPath) {
+		t.Fatal("expected spec.yaml to be removed once legacy fields are cleared")
+	}
+}

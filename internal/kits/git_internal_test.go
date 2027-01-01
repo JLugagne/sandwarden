@@ -17,9 +17,11 @@ func TestSSHAuthUsesConfiguredIdentityFile(t *testing.T) {
 	writeTestFile(t, filepath.Join(home, ".ssh", "config"), "Host code.example.test\n    IdentityFile ~/.ssh/work_key\n")
 	writeTestEd25519Key(t, filepath.Join(home, ".ssh", "work_key"))
 
-	if _, err := sshAuth("git@code.example.test:team/repo.git"); err != nil {
+	_, closeAuth, err := sshAuth("git@code.example.test:team/repo.git")
+	if err != nil {
 		t.Fatalf("ssh auth should use the identity file configured for the host: %v", err)
 	}
+	defer closeAuth()
 }
 
 func TestSSHAuthCombinesAgentAndConfiguredKeys(t *testing.T) {
@@ -28,10 +30,11 @@ func TestSSHAuthCombinesAgentAndConfiguredKeys(t *testing.T) {
 	writeTestEd25519Key(t, filepath.Join(home, ".ssh", "work_key"))
 	serveTestAgent(t, filepath.Join(home, "agent.sock"))
 
-	method, err := sshAuth("git@code.example.test:team/repo.git")
+	method, closeAuth, err := sshAuth("git@code.example.test:team/repo.git")
 	if err != nil {
 		t.Fatalf("ssh auth: %v", err)
 	}
+	defer closeAuth()
 	signers, err := callbackSigners(t, method)
 	if err != nil {
 		t.Fatalf("callback: %v", err)
@@ -47,10 +50,11 @@ func TestSSHAuthHonorsIdentitiesOnly(t *testing.T) {
 	writeTestEd25519Key(t, filepath.Join(home, ".ssh", "work_key"))
 	serveTestAgent(t, filepath.Join(home, "agent.sock"))
 
-	method, err := sshAuth("git@code.example.test:team/repo.git")
+	method, closeAuth, err := sshAuth("git@code.example.test:team/repo.git")
 	if err != nil {
 		t.Fatalf("ssh auth: %v", err)
 	}
+	defer closeAuth()
 	signers, err := callbackSigners(t, method)
 	if err != nil {
 		t.Fatalf("callback: %v", err)
@@ -74,10 +78,11 @@ func TestSSHAuthResolvesLoginName(t *testing.T) {
 		{"admin@code.example.test:team/repo.git", "admin"},
 		{"ssh://other.example.test/team/repo.git", defaultSSHUser},
 	} {
-		method, err := sshAuth(tc.url)
+		method, closeAuth, err := sshAuth(tc.url)
 		if err != nil {
 			t.Fatalf("ssh auth %s: %v", tc.url, err)
 		}
+		closeAuth()
 		cb, ok := method.(*ssh.PublicKeysCallback)
 		if !ok {
 			t.Fatalf("expected a PublicKeysCallback auth method, got %T", method)
@@ -118,4 +123,17 @@ func serveTestAgent(t *testing.T, sock string) {
 	}
 	serveAgent(t, keyring, sock)
 	t.Setenv("SSH_AUTH_SOCK", sock)
+}
+
+func TestExpandSSHPathWithoutHomeReturnsEmpty(t *testing.T) {
+	t.Setenv("HOME", "")
+	for _, entry := range []string{"~", "~/.ssh/id_rsa", "id_rsa"} {
+		if got := expandSSHPath(entry); got != "" {
+			t.Errorf("expandSSHPath(%q) without HOME = %q, want empty", entry, got)
+		}
+	}
+	abs := filepath.Join(t.TempDir(), "id_rsa")
+	if got := expandSSHPath(abs); got != abs {
+		t.Errorf("expandSSHPath(%q) without HOME = %q, want %q", abs, got, abs)
+	}
 }

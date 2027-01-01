@@ -4,6 +4,7 @@ import (
 	"context"
 	_ "embed"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 )
@@ -67,7 +68,10 @@ func (a *App) ResetAgentsFile(ctx context.Context) (AgentsDoc, error) {
 
 func (a *App) ensureAgentsFile() (string, error) {
 	path := a.agentsFilePath()
-	if _, err := os.Stat(path); err == nil {
+	if info, err := os.Stat(path); err == nil {
+		if !info.Mode().IsRegular() {
+			return "", fmt.Errorf("agents path %q is not a regular file", path)
+		}
 		return path, nil
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -75,6 +79,9 @@ func (a *App) ensureAgentsFile() (string, error) {
 	}
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
 	if errors.Is(err, os.ErrExist) {
+		if info, statErr := os.Stat(path); statErr == nil && !info.Mode().IsRegular() {
+			return "", fmt.Errorf("agents path %q is not a regular file", path)
+		}
 		return path, nil
 	}
 	if err != nil {
@@ -85,6 +92,7 @@ func (a *App) ensureAgentsFile() (string, error) {
 		werr = cerr
 	}
 	if werr != nil {
+		_ = os.Remove(path)
 		return "", errors.Join(errors.New("write agents file"), werr)
 	}
 	return path, nil

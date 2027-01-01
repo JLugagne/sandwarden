@@ -295,10 +295,26 @@ func Collect(ctx context.Context, st *store.Store, storePaths map[string]string)
 			DisplayName: item.DisplayName,
 			Description: item.Description,
 			KitKind:     item.Kind,
-			Body:        readBody(filepath.Join(root, filepath.FromSlash(item.RelPath), "spec.yaml")),
+			Agent:       item.RequiresAgent,
+			Body:        readKitBody(root, item.RelPath),
 		})
 	}
 	return docs, nil
+}
+
+// readKitBody reads spec.yaml under root/relPath, returning "" when root is
+// empty or the resolved path escapes root.
+func readKitBody(root, relPath string) string {
+	if strings.TrimSpace(root) == "" {
+		return ""
+	}
+	cleanRoot := filepath.Clean(root)
+	target := filepath.Clean(filepath.Join(cleanRoot, filepath.FromSlash(relPath), "spec.yaml"))
+	rel, err := filepath.Rel(cleanRoot, target)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) || filepath.IsAbs(rel) {
+		return ""
+	}
+	return readBody(target)
 }
 
 // readBody reads a checkout file, truncating it to maxBodyRunes and dropping

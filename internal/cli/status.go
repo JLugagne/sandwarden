@@ -37,10 +37,12 @@ func statusCmd(opts *Options) *cobra.Command {
 					names = append(names, cfg.Name())
 				}
 			}
+			failed := 0
 			for _, name := range names {
 				detail, err := core.SandboxDetail(cmd.Context(), name)
 				if err != nil {
-					fmt.Fprintf(cmd.OutOrStdout(), "%s: not in daemon (%v)\n", name, err)
+					failed++
+					fmt.Fprintf(cmd.ErrOrStderr(), "%s: not in daemon (%v)\n", name, err)
 					continue
 				}
 				configState := "complete"
@@ -52,6 +54,9 @@ func statusCmd(opts *Options) *cobra.Command {
 				if detail.Incomplete {
 					fmt.Fprintln(cmd.OutOrStdout(), "  incomplete config: CPU, memory and env were not recoverable; recreate will not restore them")
 				}
+			}
+			if failed > 0 {
+				return fmt.Errorf("%d sandbox(es) not found in daemon", failed)
 			}
 			return nil
 		},

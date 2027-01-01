@@ -6,6 +6,7 @@ import (
 	"io"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -44,6 +45,7 @@ type JobBroker struct {
 	hub  *Hub
 	mu   sync.Mutex
 	jobs map[string]*job
+	seq  atomic.Uint64
 }
 
 type job struct {
@@ -66,22 +68,32 @@ func NewJobBroker(hub *Hub) *JobBroker {
 // topic and retained for later queries.
 func (b *JobBroker) Start(parent context.Context, id string, fn func(context.Context, io.Writer) error) string {
 	if strings.TrimSpace(id) == "" {
-		id = fmt.Sprintf("job-%d", time.Now().UnixNano())
+		id = fmt.Sprintf("job-%d-%d", time.Now().UnixNano(), b.seq.Add(1))
 	}
 	ctx, cancel := context.WithCancel(parent)
 	j := &job{id: id, status: jobRunning, updated: time.Now(), cancel: cancel}
 	b.mu.Lock()
+	prev := b.jobs[id]
 	b.jobs[id] = j
 	b.mu.Unlock()
+	if prev != nil {
+		prev.cancel()
+	}
 	b.sweep()
 	go func() {
+		defer cancel()
 		err := fn(ctx, &jobWriter{broker: b, job: j})
 		ev := JobEvent{Kind: "done"}
 		if err != nil {
 			ev.Error = err.Error()
 		}
 		j.finish(err)
-		b.hub.Publish(EventFor(TopicJob(id), ev))
+		b.mu.Lock()
+		current := b.jobs[id] == j
+		b.mu.Unlock()
+		if current {
+			b.hub.Publish(EventFor(TopicJob(id), ev))
+		}
 	}()
 	return id
 }

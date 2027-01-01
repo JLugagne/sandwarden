@@ -52,6 +52,10 @@ type TabId = (typeof TABS)[number];
 
 export function SandboxDetailPage() {
   const { name = "" } = useParams();
+  return <SandboxDetailContent key={name} name={name} />;
+}
+
+function SandboxDetailContent({ name }: { name: string }) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const toast = useToasts();
@@ -147,11 +151,14 @@ export function SandboxDetailPage() {
       if (kind === "apply") await api.applySandbox(name, id);
       else await api.recreateSandbox(name, id);
     } catch (error) {
+      reportedJob.current = id;
+      const message = errorMessage(error);
+      jobHub.dispatch(id, { kind: "done", error: message });
       setJobBusy(false);
       toast.push({
         tone: "danger",
         title: kind === "apply" ? "Apply failed to start" : "Recreate failed to start",
-        body: errorMessage(error),
+        body: message,
       });
     }
   }
@@ -391,7 +398,7 @@ export function SandboxDetailPage() {
       {tab === "overview" ? <OverviewTab name={sandbox.name} detail={data} /> : null}
       {tab === "mounts" ? <MountsTab name={sandbox.name} detail={data} /> : null}
       {tab === "caches" ? <CachesTab name={sandbox.name} detail={data} /> : null}
-      {tab === "skills" ? <SkillsTab name={sandbox.name} detail={data} /> : null}
+      {tab === "skills" ? <SkillsTab /> : null}
       {tab === "profiles" ? <ProfilesTab name={sandbox.name} detail={data} /> : null}
       {tab === "secrets" ? <SecretsTab name={sandbox.name} detail={data} /> : null}
       {tab === "traffic" ? <TrafficTab name={sandbox.name} /> : null}

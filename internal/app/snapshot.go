@@ -186,7 +186,7 @@ func (a *App) publishTopic(topic Topic) {
 	if a.Hub.Subscribers() == 0 {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(a.jobContext(), 15*time.Second)
 	defer cancel()
 	if name, ok := sandboxNameFromTopic(topic); ok {
 		if data, err := a.SandboxDetail(ctx, name); err == nil {
@@ -241,19 +241,31 @@ func sandboxNameFromTopic(topic Topic) (string, bool) {
 
 // notifier coalesces rapid topic notifications into one push per topic per
 // window, so bursts of daemon events do not fan out into repeated snapshots.
+// Flushes are serialized per topic so older snapshots cannot overwrite newer
+// ones on the hub.
 type notifier struct {
 	mu      sync.Mutex
 	pending map[Topic]bool
 	timer   *time.Timer
+	stopped bool
 	flush   func(Topic)
+	topicMu map[Topic]*sync.Mutex
 }
 
 func newNotifier(flush func(Topic)) *notifier {
-	return &notifier{pending: make(map[Topic]bool), flush: flush}
+	return &notifier{
+		pending: make(map[Topic]bool),
+		flush:   flush,
+		topicMu: make(map[Topic]*sync.Mutex),
+	}
 }
 
 func (n *notifier) notify(topic Topic) {
 	n.mu.Lock()
+	if n.stopped {
+		n.mu.Unlock()
+		return
+	}
 	n.pending[topic] = true
 	if n.timer == nil {
 		n.timer = time.AfterFunc(200*time.Millisecond, n.drain)
@@ -261,8 +273,36 @@ func (n *notifier) notify(topic Topic) {
 	n.mu.Unlock()
 }
 
+// Stop cancels any pending timer and suppresses future notifications.
+func (n *notifier) Stop() {
+	n.mu.Lock()
+	n.stopped = true
+	n.pending = make(map[Topic]bool)
+	if n.timer != nil {
+		n.timer.Stop()
+		n.timer = nil
+	}
+	n.mu.Unlock()
+}
+
+func (n *notifier) lockForTopic(topic Topic) *sync.Mutex {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	m := n.topicMu[topic]
+	if m == nil {
+		m = &sync.Mutex{}
+		n.topicMu[topic] = m
+	}
+	return m
+}
+
 func (n *notifier) drain() {
 	n.mu.Lock()
+	if n.stopped {
+		n.timer = nil
+		n.mu.Unlock()
+		return
+	}
 	topics := make([]Topic, 0, len(n.pending))
 	for topic := range n.pending {
 		topics = append(topics, topic)
@@ -271,7 +311,15 @@ func (n *notifier) drain() {
 	n.timer = nil
 	n.mu.Unlock()
 	for _, topic := range topics {
-		n.flush(topic)
+		tm := n.lockForTopic(topic)
+		tm.Lock()
+		n.mu.Lock()
+		stopped := n.stopped
+		n.mu.Unlock()
+		if !stopped {
+			n.flush(topic)
+		}
+		tm.Unlock()
 	}
 }
 

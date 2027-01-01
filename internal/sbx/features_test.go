@@ -23,6 +23,9 @@ func TestCreateOptionsRequiredFeatures(t *testing.T) {
 	}{
 		{name: "plain create", opts: CreateOptions{Agent: "claude", Workspaces: []string{"/host/src"}}},
 		{name: "read-only workspace has no target", opts: CreateOptions{Workspaces: []string{"/host/src:ro"}}},
+		{name: "double-colon read-only workspace has no target", opts: CreateOptions{Workspaces: []string{"/host/src::ro"}}},
+		{name: "trailing colon workspace has no target", opts: CreateOptions{Workspaces: []string{"/host/src:"}}},
+		{name: "blank target read-only workspace has no target", opts: CreateOptions{Workspaces: []string{"/host/src: :ro"}}},
 		{
 			name: "workspace target",
 			opts: CreateOptions{Workspaces: []string{"/host/src:/srv/src"}},

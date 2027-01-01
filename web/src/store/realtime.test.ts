@@ -101,6 +101,42 @@ describe("applyEvent", () => {
     ]);
   });
 
+  it("updates kitStores and invalidates kitItems on kits events", () => {
+    const qc = client();
+    qc.setQueryData(queryKeys.kitItems, [{ name: "old" }]);
+    const stores = [{ slug: "repo", name: "Repo" }];
+    applyEvent(qc, { topic: "kits", data: stores, ts: "t" });
+    expect(qc.getQueryData(queryKeys.kitStores)).toEqual(stores);
+    expect(qc.getQueryState(queryKeys.kitItems)?.isInvalidated).toBe(true);
+  });
+
+  it("ignores malformed or null payloads for list and object topics", () => {
+    const qc = client();
+    qc.setQueryData(queryKeys.profiles, [{ slug: "p" }]);
+    qc.setQueryData(queryKeys.policyRules, [{ id: "r" }]);
+    qc.setQueryData(queryKeys.kitStores, [{ slug: "k" }]);
+    qc.setQueryData(queryKeys.caches, [{ slug: "c" }]);
+    qc.setQueryData(queryKeys.secrets, { stored: [], custom: [] });
+    qc.setQueryData(queryKeys.traffic, { blocked_hosts: [], allowed_hosts: [] });
+    qc.setQueryData(queryKeys.sandbox("a"), { sandbox: sandbox("a") });
+
+    applyEvent(qc, { topic: "profiles", data: null, ts: "t" });
+    applyEvent(qc, { topic: "policy-rules", data: "bad", ts: "t" });
+    applyEvent(qc, { topic: "kits", data: { not: "array" }, ts: "t" });
+    applyEvent(qc, { topic: "caches", data: null, ts: "t" });
+    applyEvent(qc, { topic: "secrets", data: null, ts: "t" });
+    applyEvent(qc, { topic: "traffic", data: [], ts: "t" });
+    applyEvent(qc, { topic: "sandbox:a", data: null, ts: "t" });
+
+    expect(qc.getQueryData(queryKeys.profiles)).toEqual([{ slug: "p" }]);
+    expect(qc.getQueryData(queryKeys.policyRules)).toEqual([{ id: "r" }]);
+    expect(qc.getQueryData(queryKeys.kitStores)).toEqual([{ slug: "k" }]);
+    expect(qc.getQueryData(queryKeys.caches)).toEqual([{ slug: "c" }]);
+    expect(qc.getQueryData(queryKeys.secrets)).toEqual({ stored: [], custom: [] });
+    expect(qc.getQueryData(queryKeys.traffic)).toEqual({ blocked_hosts: [], allowed_hosts: [] });
+    expect(qc.getQueryData(queryKeys.sandbox("a"))).toEqual({ sandbox: sandbox("a") });
+  });
+
   it("ignores blocked and job topics", () => {
     const qc = client();
     applyEvent(qc, { topic: "blocked", data: { host: "x" }, ts: "t" });
