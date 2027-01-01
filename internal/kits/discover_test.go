@@ -75,3 +75,71 @@ func TestDiscoverDoesNotNestKitsInsideKits(t *testing.T) {
 		t.Fatalf("expected only outer, got %+v", found)
 	}
 }
+
+func writeV3Descriptor(t *testing.T, path string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("mkdir %s: %v", path, err)
+	}
+	content := "# syntax=docker/sandbox-kit:3\nschemaVersion: \"3\"\nkind: mixin\ndisplayName: x\n"
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatalf("write descriptor: %v", err)
+	}
+}
+
+func TestDiscoverFindsV2AndV3Kits(t *testing.T) {
+	root := t.TempDir()
+	writeSpec(t, filepath.Join(root, "v2-kit"))
+	writeV3Descriptor(t, filepath.Join(root, "neovim", "neovim.yaml"))
+	writeV3Descriptor(t, filepath.Join(root, "neovim", "legacy", "old.yaml"))
+	writeV3Descriptor(t, filepath.Join(root, "testdata", "ignored", "ignored.yaml"))
+
+	comment := filepath.Join(root, "comment-kit", "comment-kit.dockerfile")
+	if err := os.MkdirAll(filepath.Dir(comment), 0o755); err != nil {
+		t.Fatalf("mkdir comment kit: %v", err)
+	}
+	commentBody := "# syntax=docker/sandbox-kit:3\n# kit:\n#   schemaVersion: \"3\"\n#   kind: mixin\n# syntax=docker/dockerfile:1\nFROM scratch\n"
+	if err := os.WriteFile(comment, []byte(commentBody), 0o644); err != nil {
+		t.Fatalf("write comment descriptor: %v", err)
+	}
+
+	found, err := Discover(root)
+	if err != nil {
+		t.Fatalf("discover: %v", err)
+	}
+	if len(found) != 3 {
+		t.Fatalf("expected 3 kits, got %+v", found)
+	}
+	byPath := map[string]Candidate{}
+	for _, candidate := range found {
+		byPath[candidate.RelPath] = candidate
+	}
+	v2, ok := byPath["v2-kit"]
+	if !ok || v2.SchemaVersion != "2" || v2.Descriptor != "v2-kit/spec.yaml" {
+		t.Fatalf("unexpected v2 candidate: %+v", v2)
+	}
+	v3, ok := byPath["neovim"]
+	if !ok || v3.SchemaVersion != "3" || v3.Descriptor != "neovim/neovim.yaml" || v3.Name != "neovim" {
+		t.Fatalf("unexpected v3 candidate: %+v", v3)
+	}
+	commentCandidate, ok := byPath["comment-kit"]
+	if !ok || commentCandidate.SchemaVersion != "3" || commentCandidate.Descriptor != "comment-kit/comment-kit.dockerfile" {
+		t.Fatalf("unexpected comment descriptor candidate: %+v", commentCandidate)
+	}
+}
+
+func TestReadDescriptorExtractsCommentBlock(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "kit.dockerfile")
+	body := "# syntax=docker/sandbox-kit:3\n# kit:\n#   schemaVersion: \"3\"\n#   kind: mixin\n#   displayName: Demo\n# syntax=docker/dockerfile:1\nFROM scratch\n"
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatalf("write dockerfile: %v", err)
+	}
+	data, err := ReadDescriptor(path)
+	if err != nil {
+		t.Fatalf("read descriptor: %v", err)
+	}
+	want := "schemaVersion: \"3\"\nkind: mixin\ndisplayName: Demo\n"
+	if string(data) != want {
+		t.Fatalf("descriptor = %q, want %q", data, want)
+	}
+}

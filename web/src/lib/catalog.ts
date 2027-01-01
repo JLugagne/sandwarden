@@ -49,7 +49,7 @@ export function agentMenuGroups(agents: string[], items: KitItemView[]): MenuSel
     keywords: agent,
   }));
   for (const item of items) {
-    if (item.kind !== "sandbox") continue;
+    if (item.kind !== "sandbox" && item.kind !== "workload") continue;
     options.push({
       value: item.ref,
       label: item.display_name || item.name,

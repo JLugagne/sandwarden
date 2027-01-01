@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/JLugagne/bm25"
+	"github.com/JLugagne/sandwarden/internal/kits"
 	"github.com/JLugagne/sandwarden/internal/store"
 )
 
@@ -302,19 +303,33 @@ func Collect(ctx context.Context, st *store.Store, storePaths map[string]string)
 	return docs, nil
 }
 
-// readKitBody reads spec.yaml under root/relPath, returning "" when root is
-// empty or the resolved path escapes root.
+// readKitBody reads the kit descriptor under root/relPath (v2 spec.yaml or a
+// v3 descriptor), returning "" when root is empty, the kit is unknown, or the
+// resolved path escapes root.
 func readKitBody(root, relPath string) string {
 	if strings.TrimSpace(root) == "" {
 		return ""
 	}
 	cleanRoot := filepath.Clean(root)
-	target := filepath.Clean(filepath.Join(cleanRoot, filepath.FromSlash(relPath), "spec.yaml"))
-	rel, err := filepath.Rel(cleanRoot, target)
+	kitDir := filepath.Clean(filepath.Join(cleanRoot, filepath.FromSlash(relPath)))
+	rel, err := filepath.Rel(cleanRoot, kitDir)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) || filepath.IsAbs(rel) {
 		return ""
 	}
-	return readBody(target)
+	desc, ok := kits.FindDescriptor(kitDir)
+	if !ok {
+		return ""
+	}
+	target := filepath.Clean(filepath.Join(kitDir, desc.File))
+	rel, err = filepath.Rel(cleanRoot, target)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) || filepath.IsAbs(rel) {
+		return ""
+	}
+	data, err := kits.ReadDescriptor(target)
+	if err != nil {
+		return ""
+	}
+	return truncateRunes(strings.ToValidUTF8(string(data), ""), maxBodyRunes)
 }
 
 // readBody reads a checkout file, truncating it to maxBodyRunes and dropping

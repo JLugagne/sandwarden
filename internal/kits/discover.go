@@ -8,10 +8,13 @@ import (
 	"sort"
 )
 
-// Candidate is a directory inside a kit repository that holds a spec.yaml.
+// Candidate is a directory inside a kit repository that holds a kit
+// descriptor (a v2 spec.yaml or a v3 <kit>.yaml / comment descriptor).
 type Candidate struct {
-	Name    string `json:"name"`
-	RelPath string `json:"rel_path"`
+	Name          string `json:"name"`
+	RelPath       string `json:"rel_path"`
+	Descriptor    string `json:"descriptor,omitempty"`
+	SchemaVersion string `json:"schema_version,omitempty"`
 }
 
 // skippedDirs are repository subtrees that never hold kit artifacts but can be
@@ -26,9 +29,11 @@ var skippedDirs = map[string]bool{
 	"testdata":     true,
 }
 
-// Discover returns every directory under root that contains a spec.yaml. A
-// directory holding a spec.yaml is not descended into, so a kit's own files are
-// never mistaken for nested kits.
+// Discover returns every directory under root that holds a kit descriptor. A
+// directory holding a descriptor is not descended into, so a kit's own files
+// (including a legacy/ descriptor nested beside a kit) are never mistaken for
+// nested kits. v3 descriptors follow the `<dir>/<dir>.yaml` naming convention
+// so retired or shared directories are not listed as kits.
 func Discover(root string) ([]Candidate, error) {
 	info, err := os.Stat(root)
 	if err != nil {
@@ -48,14 +53,20 @@ func Discover(root string) ([]Candidate, error) {
 		if path != root && skippedDirs[entry.Name()] {
 			return fs.SkipDir
 		}
-		if !fileExists(filepath.Join(path, "spec.yaml")) {
+		desc, ok := FindDescriptor(path)
+		if !ok {
 			return nil
 		}
 		rel, relErr := filepath.Rel(root, path)
 		if relErr != nil {
 			rel = path
 		}
-		out = append(out, Candidate{Name: filepath.Base(path), RelPath: filepath.ToSlash(rel)})
+		out = append(out, Candidate{
+			Name:          filepath.Base(path),
+			RelPath:       filepath.ToSlash(rel),
+			Descriptor:    filepath.ToSlash(filepath.Join(rel, desc.File)),
+			SchemaVersion: desc.SchemaVersion,
+		})
 		return fs.SkipDir
 	})
 	if err != nil {

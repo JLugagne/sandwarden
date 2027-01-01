@@ -276,8 +276,13 @@ auth: ""
 | `auth` | string | empty | `""` (public), or `ssh` to authenticate with the ssh-agent or the private keys of `~/.ssh`. |
 
 The store `slug` is the file name under `stores/kits/`; it is not written in the file. The catalog
-of items is discovered from the checkout and cached in SQLite — it is an index, not truth. Kit
-stores are a catalog for the create form only: nothing in a sidecar references a kit store.
+of items is discovered from the checkout and cached in SQLite — it is an index, not truth. Both kit
+descriptor formats are discovered: v2 directories holding `spec.yaml`, and v3 directories holding
+`<kit>/<kit>.yaml` (with the `# syntax=docker/sandbox-kit:3` first line) or a `# kit:` comment
+descriptor. v3 descriptors are parsed locally for the catalog, so they are listed even when the
+installed `sbx` predates schema v3; running or validating such kits still requires an `sbx` build
+with v3 support. Kit stores are a catalog for the create form only: nothing in a sidecar references
+a kit store.
 
 ## Mounts and opt-outs
 

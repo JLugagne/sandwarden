@@ -212,27 +212,44 @@ func (a *App) syncKitStore(ctx context.Context, reg *fleet.StoreReg) (*fleet.Sto
 	var firstSkip error
 	for _, candidate := range candidates {
 		candidateDir := filepath.Join(path, filepath.FromSlash(candidate.RelPath))
-		spec, err := a.Sbx.KitInspect(ctx, candidateDir)
-		if err != nil {
-			// `sbx kit inspect` refuses a kit with an unset required argument, but
-			// its spec.yaml is still valid and can be parsed directly. Any other
-			// failure means the kit is broken: skip it and keep the CLI error.
-			if !kitInspectNeedsArgs(err) {
-				skipped++
-				if firstSkip == nil {
-					firstSkip = fmt.Errorf("%s: %w", candidate.RelPath, err)
-				}
-				continue
-			}
-			var parseErr error
-			spec, parseErr = parseKitSpec(candidateDir)
+		var spec sbx.KitSpec
+		if candidate.SchemaVersion == kits.SchemaVersionV3 {
+			// A v3 descriptor is parsed locally: stable sbx builds predate v3
+			// support, and even an RC/nightly `kit inspect` output is shaped for
+			// the v2 catalog fields. The descriptor is plain YAML in the checkout.
+			parsed, parseErr := parseKitSpec(candidateDir)
 			if parseErr != nil {
 				skipped++
 				if firstSkip == nil {
-					firstSkip = fmt.Errorf("%s: %w", candidate.RelPath, err)
+					firstSkip = fmt.Errorf("%s: %w", candidate.RelPath, parseErr)
 				}
 				continue
 			}
+			spec = parsed
+		} else {
+			inspected, err := a.Sbx.KitInspect(ctx, candidateDir)
+			if err != nil {
+				// `sbx kit inspect` refuses a kit with an unset required argument, but
+				// its spec.yaml is still valid and can be parsed directly. Any other
+				// failure means the kit is broken: skip it and keep the CLI error.
+				if !kitInspectNeedsArgs(err) {
+					skipped++
+					if firstSkip == nil {
+						firstSkip = fmt.Errorf("%s: %w", candidate.RelPath, err)
+					}
+					continue
+				}
+				parsed, parseErr := parseKitSpec(candidateDir)
+				if parseErr != nil {
+					skipped++
+					if firstSkip == nil {
+						firstSkip = fmt.Errorf("%s: %w", candidate.RelPath, err)
+					}
+					continue
+				}
+				inspected = parsed
+			}
+			spec = inspected
 		}
 		raw, err := json.Marshal(spec)
 		if err != nil {
@@ -315,10 +332,28 @@ func kitInspectNeedsArgs(err error) bool {
 	return strings.Contains(msg, "requires an argument") && strings.Contains(msg, "--kit-arg")
 }
 
-// parseKitSpec reads spec.yaml directly when sbx kit inspect fails (such as
-// when a kit requires runtime arguments like --kit-arg repo=...).
+// parseKitSpec reads the kit descriptor directly from a local checkout: a v2
+// spec.yaml or a v3 <kit>.yaml / comment descriptor. v3 is parsed locally so
+// schema-v3 repos still list on sbx builds that do not know the format yet.
 func parseKitSpec(dir string) (sbx.KitSpec, error) {
-	specPath := filepath.Join(dir, "spec.yaml")
+	desc, ok := kits.FindDescriptor(dir)
+	if !ok {
+		return sbx.KitSpec{}, fmt.Errorf("no kit descriptor found in %s", dir)
+	}
+	if desc.SchemaVersion == kits.SchemaVersionV3 {
+		path := filepath.Join(dir, desc.File)
+		data, err := kits.ReadDescriptor(path)
+		if err != nil {
+			return sbx.KitSpec{}, fmt.Errorf("read %s: %w", desc.File, err)
+		}
+		return parseV3KitSpec(data, filepath.Base(filepath.Clean(dir)))
+	}
+	return parseV2KitSpec(filepath.Join(dir, "spec.yaml"))
+}
+
+// parseV2KitSpec reads spec.yaml directly when sbx kit inspect fails (such as
+// when a kit requires runtime arguments like --kit-arg repo=...).
+func parseV2KitSpec(specPath string) (sbx.KitSpec, error) {
 	data, err := os.ReadFile(specPath)
 	if err != nil {
 		return sbx.KitSpec{}, err

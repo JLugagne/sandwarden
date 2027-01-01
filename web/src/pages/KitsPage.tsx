@@ -114,13 +114,13 @@ export function KitsPage() {
     <>
       <PageHeader
         title="Kits"
-        subtitle="Kit artifacts are declarative YAML specs that define a sandbox agent or extend one (mixin) with credentials, network policy, env vars, startup commands and files. Register a repository, then reference its kits from the create form with --kit."
+        subtitle="Kit artifacts are declarative YAML descriptors (v2 spec.yaml or v3 <kit>.yaml) that define a sandbox agent or extend one (mixin) with credentials, network policy, env vars, startup commands and files. Register a repository, then reference its kits from the create form with --kit."
       />
 
       <div className="flex flex-col gap-4">
         <Panel
           title="Kit repositories"
-          description="Each repository is cloned into the app data directory; every directory holding a spec.yaml is inspected through `sbx kit inspect` and listed below."
+          description="Each repository is cloned into the app data directory; every directory holding a v2 spec.yaml or v3 kit descriptor is discovered and listed below."
           actions={
             <Button variant="primary" onClick={() => setEditing({ mode: "create" })}>
               <IconPlus /> Add repository
@@ -372,7 +372,8 @@ function StorePanel({
 }
 
 function KindBadge({ kind }: { kind: string }) {
-  return kind === "sandbox" ? <Badge tone="accent">sandbox</Badge> : <Badge>mixin</Badge>;
+  const label = kind || "mixin";
+  return kind === "sandbox" || kind === "workload" ? <Badge tone="accent">{label}</Badge> : <Badge>{label}</Badge>;
 }
 
 function KitDialog({ item, onClose }: { item: KitItemView | null; onClose: () => void }) {
@@ -606,7 +607,7 @@ function StoreDialog({
       open={open}
       onClose={onClose}
       title={store ? `Edit repository ${store.name}` : "Add a kit repository"}
-      description="A git repository whose subdirectories hold kit artifacts (spec.yaml + optional files/), such as https://github.com/docker/sbx-kits-contrib. HTTPS URLs may embed credentials; SSH URLs need the ~/.ssh option below."
+      description="A git repository whose subdirectories hold kit artifacts (v2 spec.yaml or v3 <kit>/<kit>.yaml + optional files/), such as https://github.com/docker/sbx-kits-contrib. HTTPS URLs may embed credentials; SSH URLs need the ~/.ssh option below."
       size="md"
       footer={
         <>

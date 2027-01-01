@@ -615,4 +615,23 @@ describe("CreateSandboxDialog bug fixes", () => {
     expect(screen.queryByText("Creating the sandbox…")).toBeNull();
     expect(screen.getAllByText(/Create failed/)).toHaveLength(1);
   });
+
+  it("offers v3 workload kits as agents and keeps them out of the mixin picker", async () => {
+    vi.mocked(api.kitItems).mockResolvedValue([
+      kitItem({
+        kind: "workload",
+        name: "claude-v3",
+        display_name: "Claude V3",
+        ref: "/kits/claude-v3",
+        spec: { schemaVersion: "3", kind: "workload", name: "claude-v3" },
+      }),
+      kitItem({ kind: "mixin", name: "linter", display_name: "Linter", ref: "/kits/linter" }),
+    ]);
+    renderDialog();
+
+    fireEvent.click(await screen.findByLabelText(/^Agent/));
+    expect(await screen.findByRole("option", { name: /Claude V3/ })).toBeDefined();
+    expect(screen.queryByLabelText("Claude V3")).toBeNull();
+    expect(screen.getByLabelText("Linter")).toBeDefined();
+  });
 });

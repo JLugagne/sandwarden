@@ -1,0 +1,6 @@
+schemaVersion: 1
+agent: opencode
+name: opencode-sandwarden
+workspace: .
+sandboxOptions:
+  writableEnvFiles: false

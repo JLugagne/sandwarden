@@ -220,7 +220,7 @@ export function CreateSandboxDialog({
   const mixinGroups = useMemo(() => {
     const groups = new Map<string, KitItemView[]>();
     for (const item of kitItems.data ?? []) {
-      if (item.kind === "sandbox") continue;
+      if (item.kind === "sandbox" || item.kind === "workload") continue;
       const store = item.store_name || "—";
       groups.set(store, [...(groups.get(store) ?? []), item]);
     }
