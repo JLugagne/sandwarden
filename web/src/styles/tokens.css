@@ -52,6 +52,9 @@
   --sbx-text-muted: var(--neutral-300);
   --sbx-text-faint: var(--neutral-400);
 
+  /* semantic — brand */
+  --sbx-brand: #f2572b;
+
   /* semantic — accent */
   --sbx-accent: var(--blue-500);
   --sbx-accent-hover: var(--blue-400);

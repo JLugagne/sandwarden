@@ -15,6 +15,7 @@
   --color-muted: var(--sbx-text-muted);
   --color-faint: var(--sbx-text-faint);
   --color-accent: var(--sbx-accent);
+  --color-brand: var(--sbx-brand);
   --color-accent-hover: var(--sbx-accent-hover);
   --color-accent-soft: var(--sbx-accent-soft);
   --color-on-accent: var(--sbx-on-accent);

@@ -94,7 +94,7 @@ export function Layout() {
         <div className="flex h-14 items-center gap-2 px-4">
           <img src="/logo-dark.svg" alt="" width={32} height={32} className="size-8 shrink-0" />
           <span className="text-[15px] font-semibold tracking-tight">
-            sand<span className="text-accent">warden</span>
+            sand<span className="text-brand">warden</span>
           </span>
         </div>
 

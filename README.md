@@ -7,15 +7,20 @@
 
 <h1 align="center">sandwarden</h1>
 
-A desktop control panel for **Docker Sandboxes**.
+A desktop control panel for **Docker Sandboxes** — isolated environments where coding agents and their
+tools can work on your projects safely.
 
-sandwarden is a [Wails](https://v3.wails.io/) application (Go backend, React frontend) that drives the
-`sandboxd` daemon and the `sbx` CLI: it lists and manages sandboxes, compiles reusable network policy
-profiles, mounts shared caches, manages the global `sbx skills` store, manages secrets, and surfaces
-the egress proxy log in real time.
+sandwarden brings a fleet of sandboxes into one place instead of spreading it across CLI flags,
+terminal windows and project directories. Create a sandbox with the workspaces, tools, mounts and
+network access it needs; reuse profiles and shared caches so every new environment starts ready to
+work; and manage secrets without writing their values into configuration files. From the same
+window you can start, stop and inspect sandboxes, open an interactive terminal, and follow the live
+egress log to see which hosts the proxy allows or blocks, with desktop notifications when something
+new is denied.
 
-There is no HTTP or websocket server: the UI runs inside the Wails webview and talks to the Go
-backend over in-process bindings and events. The app is never served to a browser.
+Everything is stored as plain files on disk, so sandbox definitions can be reviewed, versioned,
+shared and recreated identically. The same files drive both the desktop app and the `sandwarden`
+CLI, keeping interactive work and automation in sync.
 
 ## Features
 
@@ -58,6 +63,8 @@ internal/store       SQLite index: discovered kit catalogs and the applied-rules
 web/                 React 19 + Vite + TanStack Query UI (web/src/bindings is generated)
 ```
 
+- The UI and backend are a single desktop app: the React frontend runs inside the Wails webview and
+  talks to the Go backend over in-process bindings and events, with no HTTP or websocket server.
 - Realtime updates flow through one Wails event channel (`hub:event`).
 - Every sandbox is a **directory**: an `sbxenv.yaml` primary config plus a slim `sandwarden.yaml`
   delta (legacy `spec.yaml` sandboxes are still loaded and can be converted with
