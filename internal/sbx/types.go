@@ -2,6 +2,7 @@ package sbx
 
 import (
 	"encoding/json"
+	"strings"
 	"time"
 )
 
@@ -83,6 +84,42 @@ type LogEntry struct {
 	LastSeen   string `json:"last_seen"`
 	Since      string `json:"since"`
 	CountSince int    `json:"count_since"`
+}
+
+// UnmarshalJSON accepts the daemon's sandbox identifier under the older vm_name
+// field and newer aliases (sandbox_name, sandbox, sandbox_id, vm) so log rows
+// stay attributable to a sandbox across sbx API revisions.
+func (e *LogEntry) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		Host        string `json:"host"`
+		VMName      string `json:"vm_name"`
+		VMNameCamel string `json:"vmName"`
+		SandboxName string `json:"sandbox_name"`
+		Sandbox     string `json:"sandbox"`
+		SandboxID   string `json:"sandbox_id"`
+		VM          string `json:"vm"`
+		ProxyType   string `json:"proxy_type"`
+		Rule        string `json:"rule"`
+		LastSeen    string `json:"last_seen"`
+		Since       string `json:"since"`
+		CountSince  int    `json:"count_since"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	e.Host = raw.Host
+	e.ProxyType = raw.ProxyType
+	e.Rule = raw.Rule
+	e.LastSeen = raw.LastSeen
+	e.Since = raw.Since
+	e.CountSince = raw.CountSince
+	for _, name := range []string{raw.VMName, raw.VMNameCamel, raw.SandboxName, raw.Sandbox, raw.SandboxID, raw.VM} {
+		if strings.TrimSpace(name) != "" {
+			e.VMName = name
+			break
+		}
+	}
+	return nil
 }
 
 // Event is one record from the daemon's GET /events stream. Unknown fields are

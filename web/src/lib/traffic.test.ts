@@ -1,5 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { bareHost, classifyTraffic, conflictingExactRules, groupBySandbox, hostMatches, isUrlPathResource, trafficKey } from "@/lib/traffic";
+import {
+  bareHost,
+  canonicalTrafficLog,
+  classifyTraffic,
+  conflictingExactRules,
+  entryMatchesSandbox,
+  groupBySandbox,
+  hostMatches,
+  isUrlPathResource,
+  resolveTrafficSandbox,
+  trafficKey,
+} from "@/lib/traffic";
 import type { LogEntry, PolicyRule } from "@/types";
 
 function entry(host: string, vm = "box"): LogEntry {
@@ -22,6 +33,38 @@ function rule(decision: string, resources: string[], sandbox = ""): PolicyRule {
     editable: true,
   };
 }
+
+describe("canonicalTrafficLog", () => {
+  it("resolves sandbox ids to canonical names and drops orphaned log rows", () => {
+    const sandboxes = [{ name: "My Box", id: "sbx-123" }];
+    const log = {
+      blocked_hosts: [
+        entry("by-id.test", "sbx-123"),
+        entry("by-name.test", "my-box"),
+        entry("orphan.test", ""),
+        entry("stale.test", "deleted-box"),
+      ],
+      allowed_hosts: [entry("allowed-by-id.test", "sbx-123")],
+    };
+
+    const canonical = canonicalTrafficLog(log, sandboxes);
+
+    expect(canonical?.blocked_hosts?.map((e) => [e.host, e.vm_name])).toEqual([
+      ["by-id.test", "My Box"],
+      ["by-name.test", "My Box"],
+    ]);
+    expect(canonical?.allowed_hosts?.map((e) => [e.host, e.vm_name])).toEqual([
+      ["allowed-by-id.test", "My Box"],
+    ]);
+    expect(resolveTrafficSandbox("orphan", sandboxes)).toBeUndefined();
+    expect(entryMatchesSandbox(entry("by-id.test", "sbx-123"), sandboxes[0])).toBe(true);
+  });
+
+  it("leaves the log untouched before the sandbox list is available", () => {
+    const log = { blocked_hosts: [entry("x.test", "box")], allowed_hosts: [] };
+    expect(canonicalTrafficLog(log, undefined)).toBe(log);
+  });
+});
 
 describe("hostMatches", () => {
   it("matches exact hosts, wildcards and ignores case and ports", () => {

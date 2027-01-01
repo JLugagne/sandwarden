@@ -317,14 +317,30 @@ func (a *App) SandboxTraffic(ctx context.Context, name string) (sbx.PolicyLog, e
 	if err != nil {
 		return sbx.PolicyLog{}, err
 	}
+	aliases := []string{name}
+	if sandboxes, err := a.Sbx.ListSandboxes(ctx); err == nil {
+		for _, s := range sandboxes {
+			if sandboxMatches(s.Name, name) || sandboxMatches(s.ID, name) {
+				aliases = append(aliases, s.Name, s.ID)
+			}
+		}
+	}
+	matches := func(vmName string) bool {
+		for _, alias := range aliases {
+			if sandboxMatches(vmName, alias) {
+				return true
+			}
+		}
+		return false
+	}
 	var out sbx.PolicyLog
 	for _, e := range log.BlockedHosts {
-		if sandboxMatches(e.VMName, name) {
+		if matches(e.VMName) {
 			out.BlockedHosts = append(out.BlockedHosts, e)
 		}
 	}
 	for _, e := range log.AllowedHosts {
-		if sandboxMatches(e.VMName, name) {
+		if matches(e.VMName) {
 			out.AllowedHosts = append(out.AllowedHosts, e)
 		}
 	}

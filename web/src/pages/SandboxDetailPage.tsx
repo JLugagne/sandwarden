@@ -8,7 +8,7 @@ import { jobHub, newJobId } from "@/store/jobs";
 import { queryKeys } from "@/store/realtime";
 import { staleNames } from "@/lib/config";
 import { formatTime } from "@/lib/format";
-import { classifyTraffic, sandboxMatches } from "@/lib/traffic";
+import { canonicalTrafficLog, classifyTraffic } from "@/lib/traffic";
 import { StaleBadge } from "@/components/StaleBadge";
 import {
   Badge,
@@ -210,12 +210,7 @@ function SandboxDetailContent({ name }: { name: string }) {
   const data = detail.data;
   const sandbox = data.sandbox;
   const pendingTraffic = classifyTraffic(
-    traffic.data
-      ? {
-          blocked_hosts: (traffic.data.blocked_hosts ?? []).filter((entry) => sandboxMatches(entry.vm_name, sandbox.name)),
-          allowed_hosts: (traffic.data.allowed_hosts ?? []).filter((entry) => sandboxMatches(entry.vm_name, sandbox.name)),
-        }
-      : undefined,
+    canonicalTrafficLog(traffic.data, [{ name: sandbox.name, id: sandbox.id }]),
     data.policy_rules ?? [],
     sandbox.name,
   ).pending.length;
@@ -401,7 +396,7 @@ function SandboxDetailContent({ name }: { name: string }) {
       {tab === "skills" ? <SkillsTab /> : null}
       {tab === "profiles" ? <ProfilesTab name={sandbox.name} detail={data} /> : null}
       {tab === "secrets" ? <SecretsTab name={sandbox.name} detail={data} /> : null}
-      {tab === "traffic" ? <TrafficTab name={sandbox.name} /> : null}
+      {tab === "traffic" ? <TrafficTab name={sandbox.name} id={sandbox.id} /> : null}
       {tab === "terminal" ? <TerminalTab name={sandbox.name} running={sandbox.running} /> : null}
 
       <ConfigViewer

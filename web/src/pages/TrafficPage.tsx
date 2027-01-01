@@ -4,7 +4,7 @@ import { useSearchParams } from "react-router-dom";
 import { api } from "@/api/client";
 import { useApiMutation } from "@/hooks/useApiMutation";
 import { queryKeys } from "@/store/realtime";
-import { classifyTraffic, sandboxMatches } from "@/lib/traffic";
+import { canonicalTrafficLog, classifyTraffic, sandboxMatches } from "@/lib/traffic";
 import { TrafficReview } from "@/components/TrafficReview";
 import {
   Badge,
@@ -33,20 +33,33 @@ export function TrafficPage() {
   const rules = useQuery({ queryKey: queryKeys.policyRules, queryFn: () => api.policyRules() });
 
   const removeRule = useApiMutation({
-    mutationFn: (rule: PolicyRule) =>
-      api.policyAction({ action: "remove-id", id: rule.id, sandbox_id: rule.sandbox_id || undefined }),
+    mutationFn: async (rule: PolicyRule) => {
+      const response = rule.id
+        ? await api.policyAction({ action: "remove-id", id: rule.id, sandbox_id: rule.sandbox_id || undefined })
+        : await api.policyAction({
+            action: "remove-resource",
+            resources: rule.resources ?? [],
+            sandbox_id: rule.sandbox_id || undefined,
+          });
+      const failed = response.results.find((result) => result.error);
+      if (failed?.error) throw new Error(failed.error);
+    },
     success: "Rule removed",
     invalidate: [queryKeys.policyRules, ["sandbox-policy"], queryKeys.traffic],
   });
 
+  const canonicalTraffic = useMemo(
+    () => canonicalTrafficLog(traffic.data, sandboxes.data),
+    [traffic.data, sandboxes.data],
+  );
   const log = useMemo(() => {
-    if (!sandboxFilter) return traffic.data;
+    if (!sandboxFilter) return canonicalTraffic;
     const matches = (entry: LogEntry) => sandboxMatches(entry.vm_name, sandboxFilter);
     return {
-      blocked_hosts: (traffic.data?.blocked_hosts ?? []).filter(matches),
-      allowed_hosts: (traffic.data?.allowed_hosts ?? []).filter(matches),
+      blocked_hosts: (canonicalTraffic?.blocked_hosts ?? []).filter(matches),
+      allowed_hosts: (canonicalTraffic?.allowed_hosts ?? []).filter(matches),
     };
-  }, [traffic.data, sandboxFilter]);
+  }, [canonicalTraffic, sandboxFilter]);
   const pendingCount = useMemo(
     () => classifyTraffic(log, rules.data ?? [], sandboxFilter || undefined).pending.length,
     [log, rules.data, sandboxFilter],
@@ -113,15 +126,18 @@ function RulesView({
 
   const sandboxes = useQuery({ queryKey: queryKeys.sandboxes, queryFn: api.listSandboxes });
   const apply = useApiMutation({
-    mutationFn: () =>
-      api.policyAction({
+    mutationFn: async () => {
+      const response = await api.policyAction({
         action,
         resources: resources
           .split(/[,\n]/)
           .map((value) => value.trim())
           .filter(Boolean),
         sandbox_id: sandbox || undefined,
-      }),
+      });
+      const failed = response.results.find((result) => result.error);
+      if (failed?.error) throw new Error(failed.error);
+    },
     success: "Policy updated",
     invalidate: [queryKeys.policyRules, ["sandbox-policy"], queryKeys.traffic],
     onSuccess: () => setResources(""),
@@ -190,7 +206,7 @@ function RulesView({
                   <TD className="text-xs text-muted">{rule.origin || "—"}</TD>
                   <TD className="text-xs text-muted">{rule.status || "—"}</TD>
                   <TD className="text-right">
-                    {rule.editable ? (
+                    {rule.id || (rule.resources ?? []).length > 0 ? (
                       <Button size="sm" variant="ghost" loading={busyRule === rule.id} onClick={() => onRemove(rule)}>
                         Remove
                       </Button>

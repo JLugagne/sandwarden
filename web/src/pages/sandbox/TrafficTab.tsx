@@ -1,8 +1,9 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@/api/client";
 import { useApiMutation } from "@/hooks/useApiMutation";
 import { queryKeys } from "@/store/realtime";
+import { canonicalTrafficLog } from "@/lib/traffic";
 import { TrafficReview } from "@/components/TrafficReview";
 import {
   Badge,
@@ -19,22 +20,40 @@ import {
 } from "@/components/ui";
 import type { PolicyRule } from "@/types";
 
-export function TrafficTab({ name }: { name: string }) {
+export function TrafficTab({ name, id }: { name: string; id?: string }) {
   const rules = useQuery({ queryKey: queryKeys.sandboxPolicy(name), queryFn: () => api.sandboxPolicy(name) });
   const traffic = useQuery({ queryKey: queryKeys.traffic, queryFn: api.traffic });
 
   const [decision, setDecision] = useState("allow");
   const [host, setHost] = useState("");
 
+  const log = useMemo(
+    () => canonicalTrafficLog(traffic.data, [{ name, id }]),
+    [traffic.data, name, id],
+  );
+
   const apply = useApiMutation({
-    mutationFn: () => api.sandboxPolicyAction(name, decision, [host.trim()]),
+    mutationFn: async () => {
+      const results = await api.sandboxPolicyAction(name, decision, [host.trim()]);
+      const failed = results.results.find((result) => result.error);
+      if (failed?.error) throw new Error(failed.error);
+    },
     success: `Rule applied to ${name}`,
     invalidate: [queryKeys.sandboxPolicy(name), queryKeys.policyRules, queryKeys.traffic],
     onSuccess: () => setHost(""),
   });
   const removeRule = useApiMutation({
-    mutationFn: (rule: PolicyRule) =>
-      api.policyAction({ action: "remove-id", id: rule.id, sandbox_id: rule.sandbox_id || undefined }),
+    mutationFn: async (rule: PolicyRule) => {
+      const response = rule.id
+        ? await api.policyAction({ action: "remove-id", id: rule.id, sandbox_id: rule.sandbox_id || undefined })
+        : await api.policyAction({
+            action: "remove-resource",
+            resources: rule.resources ?? [],
+            sandbox_id: rule.sandbox_id || undefined,
+          });
+      const failed = response.results.find((result) => result.error);
+      if (failed?.error) throw new Error(failed.error);
+    },
     success: "Rule removed",
     invalidate: [queryKeys.sandboxPolicy(name), queryKeys.policyRules, queryKeys.traffic],
   });
@@ -45,7 +64,7 @@ export function TrafficTab({ name }: { name: string }) {
   return (
     <div className="flex flex-col gap-4">
       <TrafficReview
-        log={traffic.data}
+        log={log}
         rules={ruleRows}
         sandbox={name}
         onRefresh={() => void traffic.refetch()}
@@ -115,7 +134,7 @@ export function TrafficTab({ name }: { name: string }) {
                   <TD className="text-xs text-muted">{rule.origin || "—"}</TD>
                   <TD className="text-xs text-muted">{rule.status || "—"}</TD>
                   <TD className="text-right">
-                    {rule.editable ? (
+                    {rule.id || (rule.resources ?? []).length > 0 ? (
                       <Button
                         size="sm"
                         variant="ghost"

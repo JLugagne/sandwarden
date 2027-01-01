@@ -69,6 +69,55 @@ export function sandboxMatches(a: string | undefined, b: string | undefined): bo
   return slugA === slugB;
 }
 
+export interface SandboxRef {
+  name: string;
+  id?: string;
+}
+
+/**
+ * Maps a proxy log entry's `vm_name` to the sandbox it belongs to. The daemon
+ * can report a sandbox id, a display name, or a slug; known ids and names are
+ * resolved to the canonical sandbox name. Returns undefined for entries that
+ * do not belong to any listed sandbox (for example stale log rows from a
+ * deleted sandbox or unattributed global rows), so the "All sandboxes" view
+ * never counts hosts no sandbox view can show.
+ */
+export function resolveTrafficSandbox(vmName: string | undefined, sandboxes: SandboxRef[] | undefined): string | undefined {
+  if (!vmName) return undefined;
+  if (!sandboxes?.length) return vmName;
+  for (const sandbox of sandboxes) {
+    if (!sandbox.name) continue;
+    if (sandboxMatches(vmName, sandbox.name) || (sandbox.id ? sandboxMatches(vmName, sandbox.id) : false)) {
+      return sandbox.name;
+    }
+  }
+  return undefined;
+}
+
+/** Resolves log entry sandbox names/ids to canonical names, dropping orphan rows. */
+export function canonicalTrafficLog(log: PolicyLog | undefined, sandboxes: SandboxRef[] | undefined): PolicyLog | undefined {
+  if (!log || !sandboxes?.length) return log;
+  const mapEntries = (entries: LogEntry[] | null | undefined): LogEntry[] => {
+    const out: LogEntry[] = [];
+    for (const entry of entries ?? []) {
+      const name = resolveTrafficSandbox(entry.vm_name, sandboxes);
+      if (!name) continue;
+      out.push(name === entry.vm_name ? entry : { ...entry, vm_name: name });
+    }
+    return out;
+  };
+  return {
+    blocked_hosts: mapEntries(log.blocked_hosts),
+    allowed_hosts: mapEntries(log.allowed_hosts),
+  };
+}
+
+/** Whether a proxy log entry concerns a given sandbox (matching name, slug or id). */
+export function entryMatchesSandbox(entry: LogEntry, sandbox: SandboxRef): boolean {
+  if (sandboxMatches(entry.vm_name, sandbox.name)) return true;
+  return Boolean(sandbox.id) && sandboxMatches(entry.vm_name, sandbox.id);
+}
+
 /** Whether a policy resource pattern (exact, `*.domain`, `**.domain` or `*`) covers host. */
 export function hostMatches(pattern: string, host: string): boolean {
   const want = bareHost(pattern);
