@@ -82,6 +82,29 @@ func (d *Desktop) InspectWorkspaceSbxenv(folder string) (app.WorkspaceSbxenv, er
 	return d.app.InspectWorkspaceSbxenv(folder)
 }
 
+// OpenSbxenvFile opens an sbxenv.yaml (or project folder) into the full editor.
+func (d *Desktop) OpenSbxenvFile(path string) (app.SbxenvFileView, error) {
+	return d.app.OpenSbxenvFile(path)
+}
+
+// SaveSbxenvFile writes the edited sbxenv document to disk.
+func (d *Desktop) SaveSbxenvFile(path string, form app.SbxenvForm) (app.SbxenvFileView, error) {
+	return d.app.SaveSbxenvFile(path, form)
+}
+
+// ValidateSbxenv previews an sbxenv.yaml with `sbx env plan`.
+func (d *Desktop) ValidateSbxenv(path string) (app.KitValidation, error) {
+	return d.app.ValidateSbxenv(d.root, path)
+}
+
+// CreateSandboxFromSbxenv creates a sandbox from an sbxenv.yaml file as a job.
+func (d *Desktop) CreateSandboxFromSbxenv(path string, envArgs []string, jobID string) (string, error) {
+	if strings.TrimSpace(path) == "" {
+		return "", errors.New("sbxenv path is required")
+	}
+	return d.app.StartCreateFromSbxenvJob(path, cleanStrings(envArgs), jobID), nil
+}
+
 // DeleteSandbox removes a sandbox, optionally purging its config directory.
 func (d *Desktop) DeleteSandbox(name string, force, purgeConfig bool) error {
 	return d.app.DeleteSandbox(d.root, name, force, purgeConfig)

@@ -5,6 +5,22 @@
 > `sandwarden migrate`). `sandwarden export --sbxenv` remains available for rendering standalone
 > `sbxenv.yaml` documents.
 
+## Creating a sandbox from sbxenv.yaml
+
+The GUI **New sandbox** page is a two-step flow. Step 1 opens an existing
+`sbxenv.yaml` (file picker or path) or starts a new one in a project folder;
+the editor covers the full sbxenv schema: `schemaVersion`, `name`, `args`,
+`agent`, `entrypoint`, `cmd`, `kits` and per-kit `args`, `workspace`,
+`additionalWorkspaces`, `mounts`, `env`, `sandboxOptions`, `secrets`,
+`bindings`, `registries`, `mcp`, `ports` and host `lifecycle` commands.
+**Validate** previews it with `sbx env plan`; **Save** writes the file.
+
+Step 2 **Create sandbox** saves the current editor state and runs
+`sbx env create` against that `sbxenv.yaml` (passing any required environment
+arguments as `--env-arg`), then records the resulting sandbox config directory
+with the full document preserved. Existing sbxenv files are edited in place,
+never silently replaced by a generated one.
+
 `sbx env` is sbx's EXPERIMENTAL declarative environment command: it reads an `sbxenv.yaml`
 document describing an agent, mixin kits, a workspace, environment variables, secrets,
 MCP servers, published ports and host lifecycle commands, then plans, creates or removes

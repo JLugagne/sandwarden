@@ -1,9 +1,8 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { useSearchParams } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "@/api/client";
 import { useApiMutation } from "@/hooks/useApiMutation";
-import { CreateSandboxDialog } from "@/components/sandboxes/CreateSandboxDialog";
 import { queryKeys } from "@/store/realtime";
 import { formatBytes, formatTime } from "@/lib/format";
 import { useToasts } from "@/components/Toaster";
@@ -34,6 +33,7 @@ import type { KitItemView, KitStore, KitStoreInput, Template } from "@/types";
 const EMPTY_STORE: KitStoreInput = { name: "", description: "", url: "", ref: "", auth: "" };
 
 export function KitsPage() {
+  const navigate = useNavigate();
   const stores = useQuery({ queryKey: queryKeys.kitStores, queryFn: api.kitStores });
   const items = useQuery({ queryKey: queryKeys.kitItems, queryFn: () => api.kitItems() });
   const templates = useQuery({ queryKey: queryKeys.templates, queryFn: api.templates });
@@ -41,7 +41,6 @@ export function KitsPage() {
   const [deleting, setDeleting] = useState<KitStore | null>(null);
   const [inspecting, setInspecting] = useState<KitItemView | null>(null);
   const [removingTemplate, setRemovingTemplate] = useState<Template | null>(null);
-  const [creatingTemplate, setCreatingTemplate] = useState<Template | null>(null);
   const [searchParams, setSearchParams] = useSearchParams();
   const [pendingItem, setPendingItem] = useState<{ store: string; name: string } | null>(null);
 
@@ -196,7 +195,7 @@ export function KitsPage() {
                         size="sm"
                         variant="ghost"
                         aria-label={`Create sandbox from ${templateRef(template)}`}
-                        onClick={() => setCreatingTemplate(template)}
+                        onClick={() => navigate(`/sandboxes/new?template=${encodeURIComponent(templateRef(template))}`)}
                       >
                         <IconPlus className="size-3.5" /> Create
                       </Button>
@@ -244,12 +243,6 @@ export function KitsPage() {
       />
 
       <KitDialog item={inspecting} onClose={() => setInspecting(null)} />
-
-      <CreateSandboxDialog
-        open={creatingTemplate !== null}
-        initialTemplate={creatingTemplate ? templateRef(creatingTemplate) : ""}
-        onClose={() => setCreatingTemplate(null)}
-      />
     </>
   );
 }

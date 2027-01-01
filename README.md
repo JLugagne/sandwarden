@@ -297,6 +297,14 @@ preserved. The reference is recorded in `create.kits` and survives a later recre
 `--kit-arg name=value` (or `kit.name=value`) to supply arguments the kit declares; they are recorded
 in `create.kitArgs` too.
 
+Creating a sandbox in the GUI is a two-step flow: **New sandbox** opens the
+`sbxenv.yaml` editor (or **Open sbxenv.yaml** loads an existing file directly),
+where the full sbxenv schema — agent, kits and args, workspaces, mounts, env,
+sandbox options, secrets, bindings, registries, MCP servers, ports and host
+lifecycle commands — can be edited and saved. **Create sandbox** then runs
+`sbx env create` against that file, so every sbxenv feature applies, and records
+the resulting config directory.
+
 Files are also the interface for other tools. `sandwarden export --sbxenv SANDBOX` renders a
 sandbox as an `sbxenv.yaml` for sbx's experimental `sbx env` command, reporting every field
 sbxenv cannot express on stderr ([docs/sbxenv.md](docs/sbxenv.md)). `sandwarden ls`, `status`,

@@ -272,8 +272,28 @@ export function Health(): $CancellablePromise<$models.Health> {
  * when the request names none, into the config directory. Adopted configs
  * missing create parameters are marked incomplete.
  */
+export function CreateSandboxFromSbxenv(path: string, envArgs: string[] | null, jobID: string): $CancellablePromise<string> {
+    return $Call.ByID(1161207453, path, envArgs, jobID);
+}
+
 export function ImportSandboxes(req: $models.ImportSandboxesRequest): $CancellablePromise<app$0.ImportReport> {
     return $Call.ByID(2418394828, req);
+}
+
+export function OpenSbxenvFile(path: string): $CancellablePromise<app$0.SbxenvFileView> {
+    return $Call.ByID(2247825788, path);
+}
+
+export function PickFile(start: string): $CancellablePromise<string> {
+    return $Call.ByID(230215227, start);
+}
+
+export function SaveSbxenvFile(path: string, form: app$0.SbxenvForm): $CancellablePromise<app$0.SbxenvFileView> {
+    return $Call.ByID(1117678213, path, form);
+}
+
+export function ValidateSbxenv(path: string): $CancellablePromise<app$0.KitValidation> {
+    return $Call.ByID(3085726272, path);
 }
 
 /**

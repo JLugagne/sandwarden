@@ -1,16 +1,19 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { api } from "@/api/client";
+import { errorMessage } from "@/hooks/useApiMutation";
 import { useApiMutation } from "@/hooks/useApiMutation";
 import { queryKeys } from "@/store/realtime";
-import { CreateSandboxDialog } from "@/components/sandboxes/CreateSandboxDialog";
+import { useToasts } from "@/components/Toaster";
 import { ImportSandboxesDialog } from "@/components/sandboxes/ImportSandboxesDialog";
 import { SandboxCard } from "@/components/sandboxes/SandboxCard";
 import { Button, EmptyState, ErrorNote, IconPlus, IconSearch, Input, PageHeader, Spinner } from "@/components/ui";
 import type { SandboxSummary } from "@/types";
 
 export function SandboxesPage() {
-  const [creating, setCreating] = useState(false);
+  const navigate = useNavigate();
+  const toast = useToasts();
   const [importing, setImporting] = useState(false);
   const [search, setSearch] = useState("");
   const sandboxes = useQuery({ queryKey: queryKeys.sandboxes, queryFn: api.listSandboxes });
@@ -56,7 +59,21 @@ export function SandboxesPage() {
             <Button variant="outline" size="md" onClick={() => setImporting(true)}>
               Import existing
             </Button>
-            <Button variant="primary" size="md" onClick={() => setCreating(true)}>
+            <Button
+              variant="outline"
+              size="md"
+              onClick={async () => {
+                try {
+                  const { path } = await api.fsPickFile("");
+                  if (path) navigate(`/sandboxes/new?path=${encodeURIComponent(path)}`);
+                } catch (error) {
+                  toast.push({ tone: "warning", title: "File picker unavailable", body: errorMessage(error) });
+                }
+              }}
+            >
+              Open sbxenv.yaml
+            </Button>
+            <Button variant="primary" size="md" onClick={() => navigate("/sandboxes/new")}>
               <IconPlus /> New sandbox
             </Button>
           </>
@@ -102,7 +119,7 @@ export function SandboxesPage() {
           title="No sandboxes yet"
           description="Create one to get started; every sbx create option is exposed in the form."
           action={
-            <Button variant="primary" onClick={() => setCreating(true)}>
+            <Button variant="primary" onClick={() => navigate("/sandboxes/new")}>
               <IconPlus /> New sandbox
             </Button>
           }
@@ -116,7 +133,6 @@ export function SandboxesPage() {
         </div>
       )}
 
-      <CreateSandboxDialog open={creating} onClose={() => setCreating(false)} />
       <ImportSandboxesDialog open={importing} onClose={() => setImporting(false)} />
     </>
   );

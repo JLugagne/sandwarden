@@ -78,6 +78,19 @@ func (d *Desktop) PickFolder(start string) (string, error) {
 	return path, nil
 }
 
+// PickFile opens the host's native file chooser for a YAML file.
+func (d *Desktop) PickFile(start string) (string, error) {
+	dialog := d.wails.Dialog.OpenFile().
+		CanChooseDirectories(false).
+		CanChooseFiles(true).
+		AddFilter("YAML files", "*.yaml;*.yml").
+		SetTitle("Select an sbxenv.yaml file")
+	if start != "" {
+		dialog = dialog.SetDirectory(start)
+	}
+	return dialog.PromptForSingleSelection()
+}
+
 // StartDaemon starts the sandboxd daemon.
 func (d *Desktop) StartDaemon() error {
 	return d.app.StartDaemon(d.root)

@@ -1,6 +1,7 @@
 import { Navigate, Route, Routes } from "react-router-dom";
 import { Layout } from "@/components/Layout";
 import { KitsPage } from "@/pages/KitsPage";
+import { NewSandboxPage } from "@/pages/NewSandboxPage";
 import { ProfilesPage } from "@/pages/ProfilesPage";
 import { SandboxDetailPage } from "@/pages/SandboxDetailPage";
 import { SandboxesPage } from "@/pages/SandboxesPage";
@@ -14,6 +15,7 @@ export function App() {
     <Routes>
       <Route element={<Layout />}>
         <Route index element={<SandboxesPage />} />
+        <Route path="sandboxes/new" element={<NewSandboxPage />} />
         <Route path="sandboxes/:name" element={<SandboxDetailPage />} />
         <Route path="profiles" element={<ProfilesPage />} />
         <Route path="skills" element={<SkillsPage />} />

@@ -18,8 +18,9 @@ const (
 	SbxenvSchemaVersion = 1
 )
 
-// Sbxenv is the subset of the sbxenv.yaml schema sandwarden reads and writes.
-// The field order is the document order, so marshaling is deterministic.
+// Sbxenv is the sbxenv.yaml document. Field order is the document order, so
+// marshaling stays deterministic; the legacy sandwarden-managed fields keep
+// their original order while the full sbx schema follows.
 type Sbxenv struct {
 	SchemaVersion        int                         `yaml:"schemaVersion"`
 	Name                 string                      `yaml:"name,omitempty"`
@@ -29,34 +30,147 @@ type Sbxenv struct {
 	AdditionalWorkspaces []SbxenvAdditionalWorkspace `yaml:"additionalWorkspaces,omitempty"`
 	Env                  yaml.MapSlice               `yaml:"env,omitempty"`
 	Ports                []SbxenvPort                `yaml:"ports,omitempty"`
+
+	Args           map[string]SbxenvArg      `yaml:"args,omitempty"`
+	Entrypoint     *[]string                 `yaml:"entrypoint,omitempty"`
+	Cmd            *[]string                 `yaml:"cmd,omitempty"`
+	Mounts         map[string]string         `yaml:"mounts,omitempty"`
+	SandboxOptions *SbxenvSandboxOptions     `yaml:"sandboxOptions,omitempty"`
+	Secrets        map[string]SbxenvSecret   `yaml:"secrets,omitempty"`
+	Bindings       map[string]SbxenvBinding  `yaml:"bindings,omitempty"`
+	Registries     map[string]SbxenvRegistry `yaml:"registries,omitempty"`
+	MCP            *SbxenvMCP                `yaml:"mcp,omitempty"`
+	Lifecycle      *SbxenvLifecycle          `yaml:"lifecycle,omitempty"`
+}
+
+// SbxenvArg declares an environment argument referenced as ${{ env.args.x }}.
+type SbxenvArg struct {
+	Description string   `yaml:"description,omitempty" json:"description,omitempty"`
+	Default     *string  `yaml:"default,omitempty" json:"default,omitempty"`
+	Required    bool     `yaml:"required,omitempty" json:"required,omitempty"`
+	Pattern     string   `yaml:"pattern,omitempty" json:"pattern,omitempty"`
+	Enum        []string `yaml:"enum,omitempty" json:"enum,omitempty"`
+}
+
+// SbxenvSandboxOptions carries the create-time knobs of an sbxenv document.
+type SbxenvSandboxOptions struct {
+	Template            string   `yaml:"template,omitempty" json:"template,omitempty"`
+	Memory              string   `yaml:"memory,omitempty" json:"memory,omitempty"`
+	CPUs                int      `yaml:"cpus,omitempty" json:"cpus,omitempty"`
+	RootSize            string   `yaml:"rootSize,omitempty" json:"rootSize,omitempty"`
+	DockerSize          string   `yaml:"dockerSize,omitempty" json:"dockerSize,omitempty"`
+	ClonedWorkspaceSize string   `yaml:"clonedWorkspaceSize,omitempty" json:"clonedWorkspaceSize,omitempty"`
+	PullPolicy          string   `yaml:"pullPolicy,omitempty" json:"pullPolicy,omitempty"`
+	Skills              string   `yaml:"skills,omitempty" json:"skills,omitempty"`
+	Display             *bool    `yaml:"display,omitempty" json:"display,omitempty"`
+	GPU                 *bool    `yaml:"gpu,omitempty" json:"gpu,omitempty"`
+	Fuse                *bool    `yaml:"fuse,omitempty" json:"fuse,omitempty"`
+	Nested              *bool    `yaml:"nested,omitempty" json:"nested,omitempty"`
+	USB                 []string `yaml:"usb,omitempty" json:"usb,omitempty"`
+	WritableEnvFiles    *bool    `yaml:"writableEnvFiles,omitempty" json:"writableEnvFiles,omitempty"`
+}
+
+// SbxenvSecret is one sandbox-scoped credential source.
+type SbxenvSecret struct {
+	Ref      string `yaml:"ref,omitempty" json:"ref,omitempty"`
+	Command  string `yaml:"command,omitempty" json:"command,omitempty"`
+	Value    string `yaml:"value,omitempty" json:"value,omitempty"`
+	NoVerify bool   `yaml:"noVerify,omitempty" json:"noVerify,omitempty"`
+	Refresh  string `yaml:"refresh,omitempty" json:"refresh,omitempty"`
+	Backend  string `yaml:"backend,omitempty" json:"backend,omitempty"`
+	Snapshot bool   `yaml:"snapshot,omitempty" json:"snapshot,omitempty"`
+}
+
+// SbxenvBinding approves credential mechanisms and their domains per service.
+type SbxenvBinding struct {
+	APIKey *SbxenvBindingRule `yaml:"apiKey,omitempty" json:"apiKey,omitempty"`
+	OAuth  *SbxenvBindingRule `yaml:"oauth,omitempty" json:"oauth,omitempty"`
+}
+
+// SbxenvBindingRule lists the domains a binding may use.
+type SbxenvBindingRule struct {
+	Domains []string `yaml:"domains,omitempty" json:"domains,omitempty"`
+}
+
+// SbxenvRegistry holds the pull credential for one registry host.
+type SbxenvRegistry struct {
+	Secret   *SbxenvSecret `yaml:"secret,omitempty" json:"secret,omitempty"`
+	Username *SbxenvSecret `yaml:"username,omitempty" json:"username,omitempty"`
+}
+
+// SbxenvMCP lists MCP server registrations.
+type SbxenvMCP struct {
+	Servers []SbxenvMCPServer `yaml:"servers,omitempty" json:"servers,omitempty"`
+}
+
+// SbxenvMCPServer is one URL or stdio MCP server.
+type SbxenvMCPServer struct {
+	Name    string   `yaml:"name" json:"name"`
+	URL     string   `yaml:"url,omitempty" json:"url,omitempty"`
+	Command string   `yaml:"command,omitempty" json:"command,omitempty"`
+	Args    []string `yaml:"args,omitempty" json:"args,omitempty"`
+}
+
+// SbxenvLifecycle lists host-side lifecycle commands by phase.
+type SbxenvLifecycle struct {
+	Initialize []SbxenvLifecycleCommand `yaml:"initialize,omitempty" json:"initialize,omitempty"`
+	PostCreate []SbxenvLifecycleCommand `yaml:"postCreate,omitempty" json:"postCreate,omitempty"`
+	PreRemove  []SbxenvLifecycleCommand `yaml:"preRemove,omitempty" json:"preRemove,omitempty"`
+}
+
+// SbxenvLifecycleCommand is one host command run by a lifecycle phase.
+type SbxenvLifecycleCommand struct {
+	Name    string `yaml:"name,omitempty" json:"name,omitempty"`
+	Command string `yaml:"command" json:"command"`
+	Workdir string `yaml:"workdir,omitempty" json:"workdir,omitempty"`
+	Timeout string `yaml:"timeout,omitempty" json:"timeout,omitempty"`
 }
 
 // SbxenvKitEntry is the mapping form of a kits: entry, carrying the arguments
 // that kit declares. A kit without arguments is emitted as a bare string.
 type SbxenvKitEntry struct {
-	Source string        `yaml:"source"`
-	Args   yaml.MapSlice `yaml:"args,omitempty"`
+	Source string        `yaml:"source" json:"source"`
+	Args   yaml.MapSlice `yaml:"args,omitempty" json:"-"`
 }
 
 // SbxenvWorkspace is the single read-write workspace sbxenv mounts, cloned
 // into the sandbox when Clone is set.
 type SbxenvWorkspace struct {
-	Path  string `yaml:"path"`
-	Clone bool   `yaml:"clone,omitempty"`
+	Path  string `yaml:"path" json:"path"`
+	Clone bool   `yaml:"clone,omitempty" json:"clone,omitempty"`
+}
+
+// UnmarshalYAML accepts both the path-string shorthand and the mapping form.
+func (w *SbxenvWorkspace) UnmarshalYAML(unmarshal func(any) error) error {
+	var path string
+	if err := unmarshal(&path); err == nil {
+		w.Path = path
+		w.Clone = false
+		return nil
+	}
+	type plain SbxenvWorkspace
+	var parsed plain
+	if err := unmarshal(&parsed); err != nil {
+		return err
+	}
+	*w = SbxenvWorkspace(parsed)
+	return nil
 }
 
 // SbxenvAdditionalWorkspace is one extra workspace beyond the primary one.
 type SbxenvAdditionalWorkspace struct {
-	Path   string `yaml:"path"`
-	Target string `yaml:"target,omitempty"`
+	Path     string `yaml:"path" json:"path"`
+	Target   string `yaml:"target,omitempty" json:"target,omitempty"`
+	ReadOnly bool   `yaml:"readOnly,omitempty" json:"readOnly,omitempty"`
 }
 
 // SbxenvPort is one published port. An omitted Host asks sbxenv for an
 // ephemeral host port, as `sbx create -p SANDBOX_PORT` does.
 type SbxenvPort struct {
-	Sandbox  int    `yaml:"sandbox"`
-	Host     int    `yaml:"host,omitempty"`
-	Protocol string `yaml:"protocol,omitempty"`
+	Sandbox  int    `yaml:"sandbox" json:"sandbox"`
+	Host     int    `yaml:"host,omitempty" json:"host,omitempty"`
+	Protocol string `yaml:"protocol,omitempty" json:"protocol,omitempty"`
+	HostIP   string `yaml:"hostIP,omitempty" json:"hostIP,omitempty"`
 }
 
 // Clone returns a deep copy of the Sbxenv document.
@@ -84,7 +198,180 @@ func (e *Sbxenv) Clone() *Sbxenv {
 	if len(e.Ports) > 0 {
 		c.Ports = append([]SbxenvPort(nil), e.Ports...)
 	}
+	c.Args = cloneSbxenvArgs(e.Args)
+	c.Entrypoint = cloneStringSlicePtr(e.Entrypoint)
+	c.Cmd = cloneStringSlicePtr(e.Cmd)
+	if len(e.Mounts) > 0 {
+		c.Mounts = make(map[string]string, len(e.Mounts))
+		for k, v := range e.Mounts {
+			c.Mounts[k] = v
+		}
+	}
+	if e.SandboxOptions != nil {
+		c.SandboxOptions = cloneSbxenvSandboxOptions(e.SandboxOptions)
+	}
+	if len(e.Secrets) > 0 {
+		c.Secrets = make(map[string]SbxenvSecret, len(e.Secrets))
+		for k, v := range e.Secrets {
+			c.Secrets[k] = v
+		}
+	}
+	if len(e.Bindings) > 0 {
+		c.Bindings = make(map[string]SbxenvBinding, len(e.Bindings))
+		for k, v := range e.Bindings {
+			c.Bindings[k] = cloneSbxenvBinding(v)
+		}
+	}
+	if len(e.Registries) > 0 {
+		c.Registries = make(map[string]SbxenvRegistry, len(e.Registries))
+		for k, v := range e.Registries {
+			c.Registries[k] = cloneSbxenvRegistry(v)
+		}
+	}
+	if e.MCP != nil {
+		mcp := SbxenvMCP{Servers: make([]SbxenvMCPServer, len(e.MCP.Servers))}
+		for i, s := range e.MCP.Servers {
+			mcp.Servers[i] = SbxenvMCPServer{Name: s.Name, URL: s.URL, Command: s.Command, Args: append([]string(nil), s.Args...)}
+		}
+		c.MCP = &mcp
+	}
+	if e.Lifecycle != nil {
+		l := SbxenvLifecycle{
+			Initialize: append([]SbxenvLifecycleCommand(nil), e.Lifecycle.Initialize...),
+			PostCreate: append([]SbxenvLifecycleCommand(nil), e.Lifecycle.PostCreate...),
+			PreRemove:  append([]SbxenvLifecycleCommand(nil), e.Lifecycle.PreRemove...),
+		}
+		c.Lifecycle = &l
+	}
 	return &c
+}
+
+func cloneStringSlicePtr(in *[]string) *[]string {
+	if in == nil {
+		return nil
+	}
+	out := append([]string(nil), (*in)...)
+	return &out
+}
+
+func cloneSbxenvArgs(in map[string]SbxenvArg) map[string]SbxenvArg {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]SbxenvArg, len(in))
+	for k, v := range in {
+		if v.Default != nil {
+			def := *v.Default
+			v.Default = &def
+		}
+		v.Enum = append([]string(nil), v.Enum...)
+		out[k] = v
+	}
+	return out
+}
+
+func cloneSbxenvSandboxOptions(in *SbxenvSandboxOptions) *SbxenvSandboxOptions {
+	if in == nil {
+		return nil
+	}
+	out := *in
+	out.Display = cloneBoolPtr(in.Display)
+	out.GPU = cloneBoolPtr(in.GPU)
+	out.Fuse = cloneBoolPtr(in.Fuse)
+	out.Nested = cloneBoolPtr(in.Nested)
+	out.WritableEnvFiles = cloneBoolPtr(in.WritableEnvFiles)
+	out.USB = append([]string(nil), in.USB...)
+	return &out
+}
+
+func cloneBoolPtr(in *bool) *bool {
+	if in == nil {
+		return nil
+	}
+	v := *in
+	return &v
+}
+
+func cloneSbxenvBinding(in SbxenvBinding) SbxenvBinding {
+	out := in
+	if in.APIKey != nil {
+		out.APIKey = &SbxenvBindingRule{Domains: append([]string(nil), in.APIKey.Domains...)}
+	}
+	if in.OAuth != nil {
+		out.OAuth = &SbxenvBindingRule{Domains: append([]string(nil), in.OAuth.Domains...)}
+	}
+	return out
+}
+
+func cloneSbxenvSecret(in *SbxenvSecret) *SbxenvSecret {
+	if in == nil {
+		return nil
+	}
+	out := *in
+	return &out
+}
+
+func cloneSbxenvRegistry(in SbxenvRegistry) SbxenvRegistry {
+	return SbxenvRegistry{Secret: cloneSbxenvSecret(in.Secret), Username: cloneSbxenvSecret(in.Username)}
+}
+
+// PreserveSbxenvExtras copies the sbxenv fields sandwarden does not manage
+// from src into dst, so rewriting a config never drops the full sbx schema.
+func PreserveSbxenvExtras(dst, src *Sbxenv) {
+	if dst == nil || src == nil {
+		return
+	}
+	if len(src.Args) > 0 {
+		dst.Args = cloneSbxenvArgs(src.Args)
+	}
+	if src.Entrypoint != nil {
+		dst.Entrypoint = cloneStringSlicePtr(src.Entrypoint)
+	}
+	if src.Cmd != nil {
+		dst.Cmd = cloneStringSlicePtr(src.Cmd)
+	}
+	if len(src.Mounts) > 0 {
+		dst.Mounts = make(map[string]string, len(src.Mounts))
+		for k, v := range src.Mounts {
+			dst.Mounts[k] = v
+		}
+	}
+	if src.SandboxOptions != nil {
+		dst.SandboxOptions = cloneSbxenvSandboxOptions(src.SandboxOptions)
+	}
+	if len(src.Secrets) > 0 {
+		dst.Secrets = make(map[string]SbxenvSecret, len(src.Secrets))
+		for k, v := range src.Secrets {
+			dst.Secrets[k] = v
+		}
+	}
+	if len(src.Bindings) > 0 {
+		dst.Bindings = make(map[string]SbxenvBinding, len(src.Bindings))
+		for k, v := range src.Bindings {
+			dst.Bindings[k] = cloneSbxenvBinding(v)
+		}
+	}
+	if len(src.Registries) > 0 {
+		dst.Registries = make(map[string]SbxenvRegistry, len(src.Registries))
+		for k, v := range src.Registries {
+			dst.Registries[k] = cloneSbxenvRegistry(v)
+		}
+	}
+	if src.MCP != nil {
+		mcp := SbxenvMCP{Servers: make([]SbxenvMCPServer, len(src.MCP.Servers))}
+		for i, s := range src.MCP.Servers {
+			mcp.Servers[i] = SbxenvMCPServer{Name: s.Name, URL: s.URL, Command: s.Command, Args: append([]string(nil), s.Args...)}
+		}
+		dst.MCP = &mcp
+	}
+	if src.Lifecycle != nil {
+		l := SbxenvLifecycle{
+			Initialize: append([]SbxenvLifecycleCommand(nil), src.Lifecycle.Initialize...),
+			PostCreate: append([]SbxenvLifecycleCommand(nil), src.Lifecycle.PostCreate...),
+			PreRemove:  append([]SbxenvLifecycleCommand(nil), src.Lifecycle.PreRemove...),
+		}
+		dst.Lifecycle = &l
+	}
 }
 
 // sbxenvKitArgValue is one resolved argument of a kit. scoped records whether
@@ -209,10 +496,12 @@ func ApplySbxenvToSandbox(sb *Sandbox) {
 			continue
 		}
 		if t := strings.TrimSpace(ws.Target); t != "" {
-			workspaces = append(workspaces, p+":"+t)
-		} else {
-			workspaces = append(workspaces, p)
+			p += ":" + t
 		}
+		if ws.ReadOnly {
+			p += ":ro"
+		}
+		workspaces = append(workspaces, p)
 	}
 	// Preserve read-only workspace entries stored only in sandwarden.yaml.
 	for _, raw := range sb.App.Create.Workspaces {

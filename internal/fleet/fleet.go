@@ -449,6 +449,78 @@ func (f *Fleet) CreateSandbox(name string, spec Spec, app SandboxApp) (*Sandbox,
 	return s.Clone(), nil
 }
 
+// CreateSandboxFromSbxenv writes a new sandbox directory from a full sbxenv
+// document, preserving every schema field while hydrating the sandwarden
+// projection used by the UI and apply pass.
+func (f *Fleet) CreateSandboxFromSbxenv(name string, env *Sbxenv, app SandboxApp) (*Sandbox, error) {
+	if env == nil {
+		return nil, errors.New("sbxenv document is required")
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		name = strings.TrimSpace(env.Name)
+	}
+	if name == "" {
+		return nil, errors.New("sandbox name is required")
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	slug := f.uniqueSandboxSlug(name)
+	dir := filepath.Join(f.dir, sandboxesDir, slug)
+	spec := NewMixin(slug)
+	spec.DisplayName = name
+	app = app.Clone()
+	if strings.TrimSpace(app.Sandbox) == "" {
+		app.Sandbox = name
+	}
+	s := &Sandbox{Slug: slug, Dir: dir, Spec: spec, App: app, Sbxenv: env.Clone()}
+	s.Sbxenv.SchemaVersion = SbxenvSchemaVersion
+	ApplySbxenvToSandbox(s)
+	s.normalize()
+	if err := s.write(); err != nil {
+		return nil, err
+	}
+	f.sandboxes[slug] = s.Clone()
+	f.markWritten(EntitySandbox, slug, dir)
+	return s.Clone(), nil
+}
+
+// UpsertSandboxFromSbxenv replaces the files of a sandbox with the same
+// canonical name, or creates a new config directory when none exists.
+func (f *Fleet) UpsertSandboxFromSbxenv(name string, env *Sbxenv, app SandboxApp) (*Sandbox, error) {
+	if env == nil {
+		return nil, errors.New("sbxenv document is required")
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		name = strings.TrimSpace(env.Name)
+	}
+	if name == "" {
+		return nil, errors.New("sandbox name is required")
+	}
+	if existing, ok := f.SandboxByName(name); ok {
+		existing.Spec = NewMixin(existing.Slug)
+		existing.Spec.DisplayName = name
+		existing.App = app.Clone()
+		if strings.TrimSpace(existing.App.Sandbox) == "" {
+			existing.App.Sandbox = name
+		}
+		existing.Sbxenv = env.Clone()
+		existing.Sbxenv.SchemaVersion = SbxenvSchemaVersion
+		ApplySbxenvToSandbox(existing)
+		existing.normalize()
+		if err := f.SaveSandbox(existing); err != nil {
+			return nil, err
+		}
+		saved, ok := f.Sandbox(existing.Slug)
+		if !ok {
+			return nil, errors.New("sandbox disappeared after save")
+		}
+		return saved, nil
+	}
+	return f.CreateSandboxFromSbxenv(name, env, app)
+}
+
 // SaveSandbox rewrites an existing sandbox directory.
 func (f *Fleet) SaveSandbox(s *Sandbox) error {
 	if s == nil || strings.TrimSpace(s.Slug) == "" {
@@ -504,6 +576,7 @@ func (f *Fleet) MigrateSandbox(slug string) (bool, error) {
 		return false, nil
 	}
 	env, _ := BuildSbxenv(s.Name(), s.Spec, s.App)
+	PreserveSbxenvExtras(&env, s.Sbxenv)
 	if err := writeYAML(sbxenvPath, sandboxHeader, &env); err != nil {
 		return false, err
 	}
@@ -524,6 +597,7 @@ func (f *Fleet) MigrateSandbox(slug string) (bool, error) {
 
 func (s *Sandbox) write() error {
 	env, _ := BuildSbxenv(s.Name(), s.Spec, s.App)
+	PreserveSbxenvExtras(&env, s.Sbxenv)
 	if err := writeYAML(filepath.Join(s.Dir, sbxenvFile), sandboxHeader, &env); err != nil {
 		return err
 	}

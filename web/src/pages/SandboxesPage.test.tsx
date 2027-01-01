@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api } from "@/api/client";
 import { ToastProvider } from "@/components/Toaster";
@@ -49,8 +49,14 @@ vi.mock("@/api/client", () => ({
     deleteSandbox: vi.fn(),
     importSandboxes: vi.fn(async () => ({ results: [], created: 0, configured: 0, failed: 0 })),
     configStaleness: vi.fn(async () => ({ stale: false, changed: [] })),
+    fsPickFile: vi.fn(async () => ({ path: "/work/project/sbxenv.yaml" })),
   },
 }));
+
+function LocationProbe() {
+  const location = useLocation();
+  return <output data-testid="location">{location.pathname + location.search}</output>;
+}
 
 function renderPage() {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -59,6 +65,7 @@ function renderPage() {
       <MemoryRouter initialEntries={["/sandboxes"]}>
         <ToastProvider>
           <SandboxesPage />
+          <LocationProbe />
         </ToastProvider>
       </MemoryRouter>
     </QueryClientProvider>,
@@ -133,6 +140,20 @@ describe("sandboxes page", () => {
     fireEvent.click(screen.getByRole("button", { name: "Start sandboxd" }));
 
     await waitFor(() => expect(screen.queryByText("sandboxd is not running.")).toBeNull());
+  });
+
+  it("opens the sbxenv editor from New sandbox and Open sbxenv.yaml", async () => {
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: /New sandbox/ }));
+    expect(screen.getByTestId("location").textContent).toBe("/sandboxes/new");
+
+    fireEvent.click(screen.getByRole("button", { name: "Open sbxenv.yaml" }));
+    await waitFor(() => expect(api.fsPickFile).toHaveBeenCalledWith(""));
+    await waitFor(() =>
+      expect(screen.getByTestId("location").textContent).toBe(
+        "/sandboxes/new?path=%2Fwork%2Fproject%2Fsbxenv.yaml",
+      ),
+    );
   });
 
   it("imports existing daemon sandboxes and reports the outcomes", async () => {

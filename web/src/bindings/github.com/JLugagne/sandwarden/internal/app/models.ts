@@ -8,6 +8,151 @@ import * as fleet$0 from "../fleet/models.js";
 // @ts-ignore: Unused imports
 import * as sbx$0 from "../sbx/models.js";
 
+export interface SbxenvKV {
+    "key": string;
+    "value": string;
+}
+
+export interface SbxenvArgValue {
+    "name": string;
+    "value": string;
+}
+
+export interface SbxenvKitForm {
+    "source": string;
+    "args": SbxenvArgValue[] | null;
+}
+
+export interface SbxenvArgForm {
+    "name": string;
+    "description": string;
+    "default": string | null;
+    "required": boolean;
+    "pattern": string;
+    "enum": string[] | null;
+}
+
+export interface SbxenvWorkspaceForm {
+    "path": string;
+    "clone": boolean;
+}
+
+export interface SbxenvAdditionalWorkspaceForm {
+    "path": string;
+    "target": string;
+    "readOnly": boolean;
+}
+
+export interface SbxenvMountForm {
+    "target": string;
+    "hostPath": string;
+}
+
+export interface SbxenvSandboxOptionsForm {
+    "template": string;
+    "memory": string;
+    "cpus": number;
+    "rootSize": string;
+    "dockerSize": string;
+    "clonedWorkspaceSize": string;
+    "pullPolicy": string;
+    "skills": string;
+    "display": boolean | null;
+    "gpu": boolean | null;
+    "fuse": boolean | null;
+    "nested": boolean | null;
+    "usb": string[] | null;
+    "writableEnvFiles": boolean | null;
+}
+
+export interface SbxenvSecretSourceForm {
+    "ref": string;
+    "command": string;
+    "value": string;
+    "noVerify": boolean;
+    "refresh": string;
+    "backend": string;
+    "snapshot": boolean;
+}
+
+export interface SbxenvSecretForm extends SbxenvSecretSourceForm {
+    "service": string;
+}
+
+export interface SbxenvBindingForm {
+    "service": string;
+    "apiKeyDomains": string[] | null;
+    "oauthDomains": string[] | null;
+}
+
+export interface SbxenvRegistryForm {
+    "host": string;
+    "secret": SbxenvSecretSourceForm;
+    "username"?: SbxenvSecretSourceForm | null;
+}
+
+export interface SbxenvMCPServerForm {
+    "name": string;
+    "url": string;
+    "command": string;
+    "args": string[] | null;
+}
+
+export interface SbxenvMCPForm {
+    "servers": SbxenvMCPServerForm[] | null;
+}
+
+export interface SbxenvPortForm {
+    "sandbox": number;
+    "host": number;
+    "protocol": string;
+    "hostIP": string;
+}
+
+export interface SbxenvLifecycleCommandForm {
+    "name": string;
+    "command": string;
+    "workdir": string;
+    "timeout": string;
+}
+
+export interface SbxenvLifecycleForm {
+    "initialize": SbxenvLifecycleCommandForm[] | null;
+    "postCreate": SbxenvLifecycleCommandForm[] | null;
+    "preRemove": SbxenvLifecycleCommandForm[] | null;
+}
+
+export interface SbxenvForm {
+    "schemaVersion": number;
+    "name": string;
+    "args": SbxenvArgForm[] | null;
+    "agent": string;
+    "entrypoint": string[] | null;
+    "entrypointPresent"?: boolean;
+    "cmd": string[] | null;
+    "cmdPresent"?: boolean;
+    "kits": SbxenvKitForm[] | null;
+    "workspace"?: SbxenvWorkspaceForm | null;
+    "additionalWorkspaces": SbxenvAdditionalWorkspaceForm[] | null;
+    "mounts": SbxenvMountForm[] | null;
+    "env": SbxenvKV[] | null;
+    "sandboxOptions"?: SbxenvSandboxOptionsForm | null;
+    "secrets": SbxenvSecretForm[] | null;
+    "bindings": SbxenvBindingForm[] | null;
+    "registries": SbxenvRegistryForm[] | null;
+    "mcp"?: SbxenvMCPForm | null;
+    "ports": SbxenvPortForm[] | null;
+    "lifecycle"?: SbxenvLifecycleForm | null;
+}
+
+export interface SbxenvFileView {
+    "path": string;
+    "folder": string;
+    "exists": boolean;
+    "raw": string;
+    "document": SbxenvForm;
+}
+
 /**
  * WorkspaceSbxenv is the probe result for <folder>/sbxenv.yaml. Exists is true
  * even when Error is set (the file is there but could not be decoded).

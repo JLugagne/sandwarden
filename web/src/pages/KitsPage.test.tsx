@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "@/components/Toaster";
 import { KitsPage } from "./KitsPage";
@@ -72,6 +72,11 @@ vi.mock("@/api/client", () => ({
   },
 }));
 
+function LocationProbe() {
+  const location = useLocation();
+  return <output data-testid="location">{location.pathname + location.search}</output>;
+}
+
 function renderPage(entry = "/kits") {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
@@ -79,6 +84,7 @@ function renderPage(entry = "/kits") {
       <MemoryRouter initialEntries={[entry]}>
         <ToastProvider>
           <KitsPage />
+          <LocationProbe />
         </ToastProvider>
       </MemoryRouter>
     </QueryClientProvider>,
@@ -104,7 +110,7 @@ describe("kits page", () => {
     expect(screen.getAllByText("Runs code-server on port 8080.").length).toBeGreaterThan(0);
   });
 
-  it("opens the create form with the picked template as its base image", async () => {
+  it("opens the sbxenv editor with the picked template as its base image", async () => {
     renderPage();
 
     const create = await screen.findByRole("button", {
@@ -112,9 +118,8 @@ describe("kits page", () => {
     });
     fireEvent.click(create);
 
-    expect(await screen.findByRole("dialog")).toBeDefined();
-    expect((screen.getByLabelText(/^Template \(optional\)/) as HTMLInputElement).value).toBe(
-      "docker.io/docker/sandbox-templates:opencode-docker",
+    expect(screen.getByTestId("location").textContent).toBe(
+      "/sandboxes/new?template=docker.io%2Fdocker%2Fsandbox-templates%3Aopencode-docker",
     );
   });
 
