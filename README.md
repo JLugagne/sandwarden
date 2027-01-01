@@ -42,7 +42,7 @@ backend over in-process bindings and events. The app is never served to a browse
 
 ```
 main.go              Wails bootstrap: window, services, embedded assets
-internal/app         domain services and background reconcile/event loops
+internal/app         domain services and background event/traffic/stats loops
 internal/cli         headless sandwarden commands (cobra) wrapping sbx
 internal/desktop     Wails binding surface (each exported method becomes a typed TS binding)
 internal/fleet       filesystem-backed configuration (the source of truth)
@@ -109,13 +109,12 @@ curl -fsSL https://raw.githubusercontent.com/JLugagne/sandwarden/main/install.sh
 curl -fsSL https://raw.githubusercontent.com/JLugagne/sandwarden/main/install-unstable.sh | bash
 ```
 
-Before the first stable release exists, the stable command falls back to the unstable pre-release.
 The scripts verify the release checksum and install to `~/.local/bin/sandwarden`
-(`SANDWARDEN_INSTALL_DIR` overrides the location). Pin a version with `SANDWARDEN_VERSION=v0.1.0`,
+(`SANDWARDEN_INSTALL_DIR` overrides the location). Pin a version with `SANDWARDEN_VERSION=v0.6.0`,
 or pass a channel directly: `... | bash -s unstable`.
 
 Once installed, `sandwarden upgrade` replaces the binary in place with the newest stable release
-(`sandwarden upgrade unstable` follows the rolling pre-release, and `sandwarden upgrade v0.1.0`
+(`sandwarden upgrade unstable` follows the rolling pre-release, and `sandwarden upgrade v0.6.0`
 pins a tag). The download is verified against the release `checksums.txt` before anything is
 replaced. `sandwarden upgrade --check` reports the target version without downloading, and
 `--force` reinstalls the current version. On macOS the whole `sandwarden.app` bundle is replaced and
