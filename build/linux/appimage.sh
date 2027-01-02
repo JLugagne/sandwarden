@@ -14,7 +14,7 @@ VERSION="${2:-dev}"
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
 WORK_DIR="$ROOT/bin/.appimage"
 ICON_SRC="$ROOT/build/appicon.png"
-DESKTOP_FILE="$ROOT/build/linux/sandwarden.desktop"
+DESKTOP_FILE="$ROOT/build/linux/com.jlugagne.sandwarden.desktop"
 
 if ! command -v wails3 >/dev/null 2>&1; then
   echo "wails3 is required to build the AppImage:" >&2

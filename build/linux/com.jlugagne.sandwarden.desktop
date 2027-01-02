@@ -8,4 +8,5 @@ Icon=sandwarden
 Terminal=false
 Categories=Development;System;
 Keywords=docker;sandbox;sbx;containers;
-StartupWMClass=sandwarden
+StartupWMClass=com.jlugagne.sandwarden
+StartupNotify=true

@@ -67,6 +67,10 @@ func runGUI(opts *cli.Options) error {
 	service := desktop.New(core, ctx, opts.Version)
 	notifier := desktop.NewNotifier()
 
+	if err := ensureDesktopIntegration(appIcon); err != nil {
+		log.Printf("warning: cannot install desktop icon: %v", err)
+	}
+
 	wailsApp := application.New(application.Options{
 		Name:        "sandwarden",
 		Description: "Manage Docker Sandboxes",
@@ -80,7 +84,7 @@ func runGUI(opts *cli.Options) error {
 			Middleware: desktop.AssetMiddleware(assets),
 		},
 		OnShutdown: func() { _ = st.Close() },
-		Linux:      application.LinuxOptions{ProgramName: "sandwarden"},
+		Linux:      application.LinuxOptions{ApplicationID: appID},
 	})
 	desktop.Attach(service, wailsApp)
 
